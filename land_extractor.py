@@ -6,12 +6,15 @@ land_extractor.py - ระบบสกัดข้อมูลรายงาน
 import os
 import re
 import io
+import gc
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import fitz  # PyMuPDF
 from PIL import Image
 import pytesseract
 
-OCR_WORKERS = int(os.environ.get('OCR_WORKERS', min(4, max(2, (os.cpu_count() or 2)))))
+os.environ.setdefault('OMP_THREAD_LIMIT', '1')
+_DEFAULT_WORKERS = 2 if os.environ.get('RENDER') else min(4, max(2, (os.cpu_count() or 2)))
+OCR_WORKERS = int(os.environ.get('OCR_WORKERS', _DEFAULT_WORKERS))
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
@@ -120,6 +123,32 @@ def _ocr_image_bytes_to_lines(img_bytes):
         return [], ""
 
 
+def _words_to_lines(words):
+    """Group PyMuPDF word tuples into sorted visual lines without re-calling get_text."""
+    lines = []
+    for w in words:
+        x0, y0, x1, y1, text = w[0], w[1], w[2], w[3], w[4]
+        text = text.replace('\u0e4d\u0e32', '\u0e33')
+        if not text.strip():
+            continue
+        placed = False
+        for line in lines:
+            if abs(line['y'] - y0) <= 3.8:
+                line['words'].append((x0, x1, text.strip()))
+                placed = True
+                break
+        if not placed:
+            lines.append({'y': y0, 'words': [(x0, x1, text.strip())]})
+
+    lines.sort(key=lambda l: l['y'])
+    for l in lines:
+        l['words'].sort(key=lambda w: w[0])
+        l['text'] = " ".join(w[2] for w in l['words'])
+
+    full_text = "\n".join(l['text'] for l in lines)
+    return lines, full_text
+
+
 def _get_page_lines_with_coords(page):
     """
     Extract lines from a PDF page using native text words sorted by Y and X.
@@ -151,28 +180,7 @@ def _get_page_lines_with_coords(page):
         except Exception:
             return [], ""
 
-    lines = []
-    for w in words:
-        x0, y0, x1, y1, text = w[0], w[1], w[2], w[3], w[4]
-        text = text.replace('\u0e4d\u0e32', '\u0e33')
-        if not text.strip():
-            continue
-        placed = False
-        for line in lines:
-            if abs(line['y'] - y0) <= 3.8:
-                line['words'].append((x0, x1, text.strip()))
-                placed = True
-                break
-        if not placed:
-            lines.append({'y': y0, 'words': [(x0, x1, text.strip())]})
-
-    lines.sort(key=lambda l: l['y'])
-    for l in lines:
-        l['words'].sort(key=lambda w: w[0])
-        l['text'] = " ".join(w[2] for w in l['words'])
-
-    full_text = "\n".join(l['text'] for l in lines)
-    return lines, full_text
+    return _words_to_lines(words)
 
 
 def is_land_pdf(pdf_paths):
@@ -1208,11 +1216,11 @@ def _match_detail_page_for_summary_item(s_item, candidate_pages, used_detail_ids
     return None
 
 
-def _classify_pdf_pages_fast(pdf_paths, progress_callback=None, open_docs=None):
+def _classify_pdf_pages_fast(pdf_paths, progress_callback=None, open_docs=None, orig_names_map=None):
     """
     Classifies all pages across pdf_paths.
-    Digital text and blank pages are classified instantaneously on the main thread (thread-safe PyMuPDF),
-    while scanned image pages are queued and OCR'd in parallel across CPU worker threads.
+    - Digital text and blank pages are classified instantaneously in a single pass (no double get_text!).
+    - Scanned image pages are OCR'd in memory-bounded mini-batches across CPU worker threads.
     """
     if isinstance(pdf_paths, str):
         pdf_paths = [pdf_paths]
@@ -1228,34 +1236,61 @@ def _classify_pdf_pages_fast(pdf_paths, progress_callback=None, open_docs=None):
             total_pages_all += len(docs_map[path])
 
         all_pages_meta = [None] * total_pages_all
-        ocr_tasks = []  # list of (global_idx, path, fname, pno, img_bytes)
+        ocr_queue = []  # list of (global_idx, path, fname, pno, img_bytes)
         processed_pages = 0
         global_idx = 0
+        ocr_batch_limit = max(2, OCR_WORKERS * 2)
 
-        for path in pdf_paths:
-            doc = docs_map[path]
-            fname = os.path.basename(path)
-            for pno in range(len(doc)):
-                page = doc[pno]
-                words = page.get_text("words")
-                meaningful_words = [w for w in words if re.sub(r'[\.\-_\s]+', '', w[4])]
+        def _ocr_worker(task_tuple):
+            g_idx, f_path, f_name, p_no, ibytes = task_tuple
+            pre_lines = _ocr_image_bytes_to_lines(ibytes)
+            p_info = classify_land_page(None, pre_lines=pre_lines)
+            p_info['file_path'] = f_path
+            p_info['file_name'] = f_name
+            p_info['page_idx'] = p_no
+            p_info['page_no'] = p_no + 1
+            return g_idx, p_info
 
-                if meaningful_words:
-                    # Digital text page -> classify immediately without OCR
-                    p_info = classify_land_page(page)
-                    p_info['file_path'] = path
-                    p_info['file_name'] = fname
-                    p_info['page_idx'] = pno
-                    p_info['page_no'] = pno + 1
-                    all_pages_meta[global_idx] = p_info
+        def _flush_ocr_batch(pool_ref):
+            nonlocal processed_pages, ocr_queue
+            if not ocr_queue:
+                return
+            if pool_ref is None or len(ocr_queue) == 1:
+                for t_item in ocr_queue:
+                    g_idx, p_info = _ocr_worker(t_item)
+                    all_pages_meta[g_idx] = p_info
                     processed_pages += 1
                     if progress_callback:
                         progress_callback(processed_pages, total_pages_all)
-                else:
-                    imgs = page.get_images(full=True)
-                    if not imgs:
-                        # Blank / separator page
-                        p_info = classify_land_page(None, pre_lines=([], ""))
+            else:
+                futures = [pool_ref.submit(_ocr_worker, t_item) for t_item in ocr_queue]
+                for fut in as_completed(futures):
+                    g_idx, p_info = fut.result()
+                    all_pages_meta[g_idx] = p_info
+                    processed_pages += 1
+                    if progress_callback:
+                        progress_callback(processed_pages, total_pages_all)
+            ocr_queue = []
+            try:
+                fitz.TOOLS.store_shrink(100)
+            except Exception:
+                pass
+            gc.collect()
+
+        pool = ThreadPoolExecutor(max_workers=OCR_WORKERS) if OCR_WORKERS > 1 else None
+        try:
+            for path in pdf_paths:
+                doc = docs_map[path]
+                fname = (orig_names_map.get(path) if orig_names_map else None) or os.path.basename(path)
+                for pno in range(len(doc)):
+                    page = doc[pno]
+                    words = page.get_text("words")
+                    meaningful_words = [w for w in words if re.sub(r'[\.\-_\s]+', '', w[4])]
+
+                    if meaningful_words:
+                        # Single-pass digital classification using already-extracted words (no double get_text!)
+                        pre_lines = _words_to_lines(words)
+                        p_info = classify_land_page(None, pre_lines=pre_lines)
                         p_info['file_path'] = path
                         p_info['file_name'] = fname
                         p_info['page_idx'] = pno
@@ -1265,50 +1300,39 @@ def _classify_pdf_pages_fast(pdf_paths, progress_callback=None, open_docs=None):
                         if progress_callback:
                             progress_callback(processed_pages, total_pages_all)
                     else:
-                        # Scanned image page -> extract bytes on main thread and queue for parallel OCR
-                        img_bytes = None
-                        if len(imgs) == 1:
-                            try:
-                                base_img = doc.extract_image(imgs[0][0])
-                                if base_img and base_img.get("width", 0) >= 600:
-                                    img_bytes = base_img["image"]
-                            except Exception:
-                                img_bytes = None
-                        if img_bytes is None:
-                            pix = page.get_pixmap(dpi=180)
-                            img_bytes = pix.tobytes("png")
-                        ocr_tasks.append((global_idx, path, fname, pno, img_bytes))
+                        imgs = page.get_images(full=True)
+                        if not imgs:
+                            p_info = classify_land_page(None, pre_lines=([], ""))
+                            p_info['file_path'] = path
+                            p_info['file_name'] = fname
+                            p_info['page_idx'] = pno
+                            p_info['page_no'] = pno + 1
+                            all_pages_meta[global_idx] = p_info
+                            processed_pages += 1
+                            if progress_callback:
+                                progress_callback(processed_pages, total_pages_all)
+                        else:
+                            img_bytes = None
+                            if len(imgs) == 1:
+                                try:
+                                    base_img = doc.extract_image(imgs[0][0])
+                                    if base_img and base_img.get("width", 0) >= 600:
+                                        img_bytes = base_img["image"]
+                                except Exception:
+                                    img_bytes = None
+                            if img_bytes is None:
+                                pix = page.get_pixmap(dpi=180)
+                                img_bytes = pix.tobytes("png")
+                            ocr_queue.append((global_idx, path, fname, pno, img_bytes))
+                            if len(ocr_queue) >= ocr_batch_limit:
+                                _flush_ocr_batch(pool)
 
-                global_idx += 1
+                    global_idx += 1
 
-        if ocr_tasks:
-            def _ocr_worker(task_tuple):
-                g_idx, f_path, f_name, p_no, ibytes = task_tuple
-                pre_lines = _ocr_image_bytes_to_lines(ibytes)
-                p_info = classify_land_page(None, pre_lines=pre_lines)
-                p_info['file_path'] = f_path
-                p_info['file_name'] = f_name
-                p_info['page_idx'] = p_no
-                p_info['page_no'] = p_no + 1
-                return g_idx, p_info
-
-            workers = min(OCR_WORKERS, len(ocr_tasks))
-            if workers <= 1:
-                for t_item in ocr_tasks:
-                    g_idx, p_info = _ocr_worker(t_item)
-                    all_pages_meta[g_idx] = p_info
-                    processed_pages += 1
-                    if progress_callback:
-                        progress_callback(processed_pages, total_pages_all)
-            else:
-                with ThreadPoolExecutor(max_workers=workers) as pool:
-                    futures = [pool.submit(_ocr_worker, t_item) for t_item in ocr_tasks]
-                    for fut in as_completed(futures):
-                        g_idx, p_info = fut.result()
-                        all_pages_meta[g_idx] = p_info
-                        processed_pages += 1
-                        if progress_callback:
-                            progress_callback(processed_pages, total_pages_all)
+            _flush_ocr_batch(pool)
+        finally:
+            if pool is not None:
+                pool.shutdown(wait=True)
 
         return all_pages_meta
     finally:
@@ -1613,7 +1637,7 @@ def extract_land_pdf_to_records(pdf_paths, progress_callback=None, start_seq=1, 
     return records
 
 
-def merge_and_sort_land_pdfs(pdf_paths, output_pdf_path, sort_strategy='smart_deed', progress_callback=None, return_pages_meta=False):
+def merge_and_sort_land_pdfs(pdf_paths, output_pdf_path, sort_strategy='smart_deed', progress_callback=None, return_pages_meta=False, orig_names_map=None):
     """
     Merges multiple Land PDF files, automatically sorting pages so that:
       For each person (Summary Page):
@@ -1625,7 +1649,9 @@ def merge_and_sort_land_pdfs(pdf_paths, output_pdf_path, sort_strategy='smart_de
     all_pages_meta = []
 
     try:
-        all_pages_meta = _classify_pdf_pages_fast(pdf_paths, progress_callback=progress_callback, open_docs=open_docs)
+        all_pages_meta = _classify_pdf_pages_fast(
+            pdf_paths, progress_callback=progress_callback, open_docs=open_docs, orig_names_map=orig_names_map
+        )
 
         # Attach detail continuation pages (detail_cont) to their parent detail pages
         _attach_detail_continuations(all_pages_meta)
@@ -1825,11 +1851,24 @@ def merge_and_sort_land_pdfs(pdf_paths, output_pdf_path, sort_strategy='smart_de
 
         final_pages_to_write = all_pages_meta if sort_strategy == 'strict_file_order' else ordered_pages
 
-        # Build output merged PDF
+        # Build output merged PDF (batch consecutive pages from same source PDF for speed)
         out_doc = fitz.open()
-        for p_info in final_pages_to_write:
-            src_doc = open_docs[p_info['file_path']]
-            out_doc.insert_pdf(src_doc, from_page=p_info['page_idx'], to_page=p_info['page_idx'])
+        idx_w = 0
+        total_w = len(final_pages_to_write)
+        while idx_w < total_w:
+            cur_path = final_pages_to_write[idx_w]['file_path']
+            start_p = final_pages_to_write[idx_w]['page_idx']
+            end_p = start_p
+            while (
+                idx_w + 1 < total_w
+                and final_pages_to_write[idx_w + 1]['file_path'] == cur_path
+                and final_pages_to_write[idx_w + 1]['page_idx'] == end_p + 1
+            ):
+                idx_w += 1
+                end_p += 1
+            src_doc = open_docs[cur_path]
+            out_doc.insert_pdf(src_doc, from_page=start_p, to_page=end_p)
+            idx_w += 1
 
         os.makedirs(os.path.dirname(os.path.abspath(output_pdf_path)), exist_ok=True)
         out_doc.save(output_pdf_path)

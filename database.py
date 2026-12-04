@@ -1,6 +1,7 @@
 import sqlite3
 import os
 import re
+import time
 from datetime import datetime, timedelta
 from werkzeug.security import generate_password_hash, check_password_hash
 
@@ -91,6 +92,8 @@ PLANS = {
 }
 
 _SQLITE_INITIALIZED = False
+_PG_CONN_LAST_USED = {}
+_SETTINGS_CACHE = {}
 
 def _open_sqlite_conn():
     conn = sqlite3.connect(DB_PATH, timeout=30.0)
@@ -119,18 +122,24 @@ def get_db():
                     pass
                 conn = psycopg2.connect(url, connect_timeout=4)
                 return _PgConnCompat(conn, None)
-            try:
-                conn.rollback()
-                with conn.cursor() as c:
-                    c.execute("SELECT 1")
-                conn.rollback()
-            except Exception:
+            # Only ping if connection has been idle > 30 seconds to avoid unnecessary network roundtrips
+            now_ts = time.monotonic()
+            last_used = _PG_CONN_LAST_USED.get(id(conn), 0.0)
+            if now_ts - last_used > 30.0:
                 try:
-                    _PG_CONN_POOL.putconn(conn, close=True)
+                    conn.rollback()
+                    with conn.cursor() as c:
+                        c.execute("SELECT 1")
+                    conn.rollback()
                 except Exception:
-                    pass
-                conn = psycopg2.connect(url, connect_timeout=4)
-                return _PgConnCompat(conn, None)
+                    try:
+                        _PG_CONN_POOL.putconn(conn, close=True)
+                    except Exception:
+                        pass
+                    conn = psycopg2.connect(url, connect_timeout=4)
+                    _PG_CONN_LAST_USED[id(conn)] = now_ts
+                    return _PgConnCompat(conn, None)
+            _PG_CONN_LAST_USED[id(conn)] = now_ts
             return _PgConnCompat(conn, _PG_CONN_POOL)
         except Exception as pg_err:
             try:
@@ -901,14 +910,20 @@ def reset_all_user_devices(user_id):
     return True, f"รีเซ็ตสิทธิ์อุปกรณ์ทั้งหมด {updated} รายการเรียบร้อยแล้ว"
 
 
-# System Settings Functions
+# System Settings Functions (60s in-memory cache to reduce DB roundtrips)
 def get_setting(key, default=None):
+    now_ts = time.monotonic()
+    cached = _SETTINGS_CACHE.get(key)
+    if cached and (now_ts - cached[1]) < 60.0:
+        return cached[0] if cached[0] is not None else default
     conn = get_db()
     cursor = conn.cursor()
     cursor.execute("SELECT value FROM system_settings WHERE key = ?", (key,))
     row = cursor.fetchone()
     conn.close()
-    return row['value'] if row else default
+    val = row['value'] if row else None
+    _SETTINGS_CACHE[key] = (val, now_ts)
+    return val if val is not None else default
 
 def set_setting(key, value):
     conn = get_db()
@@ -920,3 +935,4 @@ def set_setting(key, value):
     """, (key, value))
     conn.commit()
     conn.close()
+    _SETTINGS_CACHE[key] = (value, time.monotonic())

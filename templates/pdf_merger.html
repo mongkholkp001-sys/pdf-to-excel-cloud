@@ -102,18 +102,21 @@
                 <!-- Right: Sorting Toolbar Menu -->
                 <div class="d-flex flex-wrap align-items-center gap-2 bg-light p-2 rounded-3 border">
                     <span class="fw-bold text-secondary small me-1">
-                        <i class="bi bi-sort-alpha-down text-primary me-1"></i>เมนูจัดเรียงไฟล์:
+                        <i class="bi bi-sort-numeric-down text-primary me-1"></i>เมนูจัดเรียงไฟล์:
                     </span>
-                    <button type="button" class="btn btn-sm btn-primary fw-medium" onclick="sortFilesSmart()" title="จัดกลุ่มตามชื่อบุคคล และเรียงเลข 1, 2, 3 ตามธรรมชาติ (เช่น นายปัญญา 1 -> 2 -> 3)">
-                        <i class="bi bi-stars me-1"></i> จัดกลุ่มรายชื่อ + เรียงเลข 1,2,3 (แนะนำ)
+                    <button type="button" id="btnSortSmart" class="btn btn-sm btn-primary fw-medium sort-mode-btn" onclick="sortFilesSmart(true)" title="จัดกลุ่มอัตโนมัติ: ถ้านำหน้าด้วยเลขจะเรียง 3 -> 3.1 -> 3.2 -> 3.3 ถ้าเป็นชื่อจะจัดกลุ่มตามชื่อ + เลขท้าย">
+                        <i class="bi bi-stars me-1"></i> จัดกลุ่ม + เรียงเลข (แนะนำ)
                     </button>
-                    <button type="button" class="btn btn-sm btn-outline-primary" onclick="sortFilesAZ(true)" title="เรียงชื่อไฟล์ ก-ฮ, A-Z และเลข 1-99">
-                        <i class="bi bi-sort-alpha-down me-1"></i> เรียงชื่อ ก-ฮ (1&rarr;9)
+                    <button type="button" id="btnSortHierAsc" class="btn btn-sm btn-outline-success fw-medium sort-mode-btn" onclick="sortFilesHierarchical(true, true)" title="เรียงตามเลขนำหน้าจากน้อยไปมาก: 1 -> 1.1 -> 1.2 -> 2 -> 3 -> 3.1 -> 3.2 -> 3.3">
+                        <i class="bi bi-sort-numeric-down me-1"></i> เรียงเลข 3 &rarr; 3.1 &rarr; 3.2 &rarr; 3.3
                     </button>
-                    <button type="button" class="btn btn-sm btn-outline-primary" onclick="sortFilesAZ(false)" title="เรียงย้อนกลับ ฮ-ก, Z-A">
-                        <i class="bi bi-sort-alpha-up-alt me-1"></i> เรียงย้อนกลับ
+                    <button type="button" id="btnSortHierDesc" class="btn btn-sm btn-outline-primary sort-mode-btn" onclick="sortFilesHierarchical(false, true)" title="เรียงเลขกลุ่มหลักจากมากไปน้อย แต่ในชุดเดียวกันยังคงเรียง 3 -> 3.1 -> 3.2 -> 3.3">
+                        <i class="bi bi-sort-numeric-up-alt me-1"></i> เลขมาก&rarr;น้อย (คง .1&rarr;.2)
                     </button>
-                    <button type="button" class="btn btn-sm btn-outline-secondary" onclick="sortFilesByTime()" title="เรียงตามวันที่แก้ไขไฟล์">
+                    <button type="button" id="btnSortAZ" class="btn btn-sm btn-outline-primary sort-mode-btn" onclick="sortFilesAZ(true)" title="เรียงชื่อไฟล์ ก-ฮ, A-Z">
+                        <i class="bi bi-sort-alpha-down me-1"></i> เรียงชื่อ ก-ฮ
+                    </button>
+                    <button type="button" id="btnSortTime" class="btn btn-sm btn-outline-secondary sort-mode-btn" onclick="sortFilesByTime()" title="เรียงตามวันที่แก้ไขไฟล์">
                         <i class="bi bi-clock me-1"></i> ตามเวลาไฟล์
                     </button>
                 </div>
@@ -189,11 +192,22 @@
 
         <!-- Upload & File Queue Card -->
         <div class="card p-4 mb-4 shadow-sm">
-            <!-- Loading Spinner -->
-            <div id="mergeLoading" class="text-center py-5 d-none">
-                <div class="spinner-border text-warning mb-3" style="width: 3rem; height: 3rem;" role="status"></div>
-                <h5 class="fw-bold">กำลังอ่านเลขโฉนด จัดเรียงหน้า และตรวจสอบความสัมพันธ์ของข้อมูล...</h5>
-                <p class="text-muted small">ระบบกำลังจับคู่หน้าสรุปหลักทรัพย์กับหน้ารายละเอียดแต่ละแปลงตามเลขโฉนด</p>
+            <!-- Loading & Real-time Progress Bar -->
+            <div id="mergeLoading" class="py-4 px-3 d-none">
+                <div class="d-flex justify-content-between align-items-center mb-2">
+                    <div class="d-flex align-items-center">
+                        <div class="spinner-border spinner-border-sm text-warning me-2" role="status"></div>
+                        <h6 class="fw-bold mb-0" id="mergeStageTitle">กำลังอัปโหลดไฟล์ PDF...</h6>
+                    </div>
+                    <span class="badge bg-warning text-dark fs-6 px-3" id="mergeProgressBadge">0%</span>
+                </div>
+                <div class="progress mb-2" style="height: 16px; border-radius: 10px;">
+                    <div id="mergeProgressBar" class="progress-bar progress-bar-striped progress-bar-animated bg-success fw-bold" role="progressbar" style="width: 2%;"></div>
+                </div>
+                <div class="d-flex justify-content-between small text-muted">
+                    <span id="mergeStatusDetail">กำลังเตรียมส่งไฟล์เข้าสู่เซิร์ฟเวอร์...</span>
+                    <span>ระบบจับคู่เลขโฉนด &amp; สร้าง Excel 25 คอลัมน์อัตโนมัติ</span>
+                </div>
             </div>
 
             <div class="drop-zone" id="mergeDropZone" onclick="document.getElementById('mergePdfInput').click();">
@@ -269,22 +283,103 @@
         }
     });
 
+    function setActiveSortBtn(btnId) {
+        const map = {
+            btnSortSmart: 'btn-primary',
+            btnSortHierAsc: 'btn-success',
+            btnSortHierDesc: 'btn-primary',
+            btnSortAZ: 'btn-primary',
+            btnSortTime: 'btn-secondary'
+        };
+        Object.keys(map).forEach(id => {
+            const el = document.getElementById(id);
+            if (!el) return;
+            const activeCls = map[id];
+            const outlineCls = activeCls.replace('btn-', 'btn-outline-');
+            if (id === btnId) {
+                el.classList.remove(outlineCls);
+                el.classList.add(activeCls);
+            } else {
+                el.classList.remove(activeCls);
+                el.classList.add(outlineCls);
+            }
+        });
+    }
+
     function extractPersonBaseAndNum(filename) {
         // Strip .pdf
         let base = filename.replace(/\.pdf$/i, '').trim();
-        // Check if filename ends with number like "นายปัญญา พิศวาท1", "นายปัญญา พิศวาท 2", "นายพวง เผยกลาง(1)"
+
+        // 1. Check leading hierarchical number: e.g. "3 ...", "3.1 ...", "3.2 ...", "3.3 ...", "53.2 นายประยงค์..."
+        const leadMatch = base.match(/^(\d+(?:\.\d+)*)(?:\.?\s+|[\-_]+|(?=[ก-ฮa-zA-Z\(])|$)(.*)$/);
+        if (leadMatch) {
+            const leadStr = leadMatch[1];
+            const leadParts = leadStr.split('.').map(n => parseInt(n, 10));
+            const restRaw = (leadMatch[2] || '').trim();
+            // Extract clean display name (strip trailing report descriptions)
+            let cleanName = restRaw
+                .replace(/\s*(?:สืบกรรมสิทธิ์|รายการจดทะเบียน|พบ\s*\d+\s*แปลง|แปลงที่\s*\d+).*$/i, '')
+                .trim();
+            const personLabel = cleanName ? `${leadParts[0]} ${cleanName}` : `ชุดที่ ${leadParts[0]}`;
+            return {
+                hasLeadNum: true,
+                leadParts: leadParts,
+                leadLabel: leadStr,
+                personKey: personLabel,
+                seqNum: leadParts.length > 1 ? leadParts[1] : 0,
+                isMainSummary: leadParts.length === 1,
+                restText: restRaw,
+                raw: base
+            };
+        }
+
+        // 2. Fallback: trailing number like "นายปัญญา พิศวาท1", "นายปัญญา พิศวาท 2", "นายพวง เผยกลาง(1)"
         const m = base.match(/^(.+?)[\s_\-\(]*(\d+)[\)]*$/);
         if (m) {
             let pName = m[1].trim();
             const num = parseInt(m[2], 10);
-            // Fix duplicated name in filename like "นายพวง เผยกลางนายพวง เผยกลาง2"
             const halfLen = Math.floor(pName.length / 2);
             if (pName.length >= 10 && pName.substring(0, halfLen).trim() === pName.substring(halfLen).trim()) {
                 pName = pName.substring(0, halfLen).trim();
             }
-            return { personKey: pName, seqNum: num, raw: base };
+            return {
+                hasLeadNum: false,
+                leadParts: null,
+                leadLabel: '',
+                personKey: pName,
+                seqNum: num,
+                isMainSummary: num <= 1,
+                restText: base,
+                raw: base
+            };
         }
-        return { personKey: base, seqNum: 0, raw: base };
+
+        return {
+            hasLeadNum: false,
+            leadParts: null,
+            leadLabel: '',
+            personKey: base,
+            seqNum: 0,
+            isMainSummary: true,
+            restText: base,
+            raw: base
+        };
+    }
+
+    function compareHierarchicalParts(aParts, bParts, mainAsc = true) {
+        // Level 0 (main number: e.g. 1, 2, 3... or 53, 52, 51...) respects mainAsc
+        if (aParts[0] !== bParts[0]) {
+            return mainAsc ? (aParts[0] - bParts[0]) : (bParts[0] - aParts[0]);
+        }
+        // Within the SAME group (e.g. 3, 3.1, 3.2, 3.3, 3.10):
+        // Parent (3) ALWAYS comes first, followed by sub-items (.1 -> .2 -> .3 -> .10) in ascending order!
+        const minLen = Math.min(aParts.length, bParts.length);
+        for (let i = 1; i < minLen; i++) {
+            if (aParts[i] !== bParts[i]) {
+                return aParts[i] - bParts[i];
+            }
+        }
+        return aParts.length - bParts.length;
     }
 
     function addFilesToQueue(fileList) {
@@ -300,26 +395,68 @@
             Swal.fire({ icon: 'warning', title: 'กรุณาเลือกเฉพาะไฟล์ .pdf' });
             return;
         }
-        // Automatically apply smart sort so files don't jump around!
+        // Automatically apply smart sort (supports both 3 -> 3.1 -> 3.2 -> 3.3 and name-based grouping!)
         sortFilesSmart(false);
     }
 
-    function sortFilesSmart(showToast = true) {
+    function sortFilesHierarchical(mainAsc = true, showToast = true) {
         queuedFiles.sort((a, b) => {
             const pa = extractPersonBaseAndNum(a.name);
             const pb = extractPersonBaseAndNum(b.name);
-            const cmpPerson = thaiCollator.compare(pa.personKey, pb.personKey);
-            if (cmpPerson !== 0) return cmpPerson;
-            if (pa.seqNum !== pb.seqNum) return pa.seqNum - pb.seqNum;
-            return thaiCollator.compare(a.name, b.name);
+            if (pa.hasLeadNum && pb.hasLeadNum) {
+                const cmpH = compareHierarchicalParts(pa.leadParts, pb.leadParts, mainAsc);
+                if (cmpH !== 0) return cmpH;
+                return thaiCollator.compare(a.name, b.name);
+            }
+            if (pa.hasLeadNum !== pb.hasLeadNum) {
+                return pa.hasLeadNum ? -1 : 1;
+            }
+            return mainAsc
+                ? thaiCollator.compare(a.name, b.name)
+                : thaiCollator.compare(b.name, a.name);
         });
+        setActiveSortBtn(mainAsc ? 'btnSortHierAsc' : 'btnSortHierDesc');
         renderFileQueue();
         if (showToast) {
             Swal.fire({
                 toast: true,
                 position: 'top-end',
                 icon: 'success',
-                title: 'จัดกลุ่มตามชื่อบุคคลและเรียงเลข 1, 2, 3 เรียบร้อยแล้ว',
+                title: mainAsc
+                    ? 'เรียงตามเลขลำดับ 3 → 3.1 → 3.2 → 3.3 (น้อย→มาก) เรียบร้อยแล้ว'
+                    : 'เรียงเลขชุดหลักจากมาก→น้อย (โดยคงลำดับ 3 → 3.1 → 3.2 → 3.3) เรียบร้อยแล้ว',
+                showConfirmButton: false,
+                timer: 2000
+            });
+        }
+    }
+
+    function sortFilesSmart(showToast = true) {
+        queuedFiles.sort((a, b) => {
+            const pa = extractPersonBaseAndNum(a.name);
+            const pb = extractPersonBaseAndNum(b.name);
+            // If both start with hierarchical numbers (e.g. 3, 3.1, 3.2, 3.3 or 52, 52.1, 53, 53.1)
+            if (pa.hasLeadNum && pb.hasLeadNum) {
+                const cmpH = compareHierarchicalParts(pa.leadParts, pb.leadParts, true);
+                if (cmpH !== 0) return cmpH;
+                return thaiCollator.compare(a.name, b.name);
+            }
+            if (pa.hasLeadNum !== pb.hasLeadNum) {
+                return pa.hasLeadNum ? -1 : 1;
+            }
+            const cmpPerson = thaiCollator.compare(pa.personKey, pb.personKey);
+            if (cmpPerson !== 0) return cmpPerson;
+            if (pa.seqNum !== pb.seqNum) return pa.seqNum - pb.seqNum;
+            return thaiCollator.compare(a.name, b.name);
+        });
+        setActiveSortBtn('btnSortSmart');
+        renderFileQueue();
+        if (showToast) {
+            Swal.fire({
+                toast: true,
+                position: 'top-end',
+                icon: 'success',
+                title: 'จัดกลุ่มรายชื่อและเรียงลำดับ (3 → 3.1 → 3.2 → 3.3) เรียบร้อยแล้ว',
                 showConfirmButton: false,
                 timer: 1800
             });
@@ -328,15 +465,22 @@
 
     function sortFilesAZ(ascending = true) {
         queuedFiles.sort((a, b) => {
+            const pa = extractPersonBaseAndNum(a.name);
+            const pb = extractPersonBaseAndNum(b.name);
+            if (pa.hasLeadNum && pb.hasLeadNum && pa.leadParts[0] === pb.leadParts[0]) {
+                return compareHierarchicalParts(pa.leadParts, pb.leadParts, true);
+            }
             return ascending
                 ? thaiCollator.compare(a.name, b.name)
                 : thaiCollator.compare(b.name, a.name);
         });
+        setActiveSortBtn('btnSortAZ');
         renderFileQueue();
     }
 
     function sortFilesByTime() {
         queuedFiles.sort((a, b) => (a.lastModified || 0) - (b.lastModified || 0));
+        setActiveSortBtn('btnSortTime');
         renderFileQueue();
     }
 
@@ -371,7 +515,10 @@
                 return;
             }
             const parsed = extractPersonBaseAndNum(f.name);
-            const isFirstFileOfPerson = (parsed.seqNum <= 1);
+            const isFirstFileOfPerson = parsed.isMainSummary;
+            const badgeText = parsed.hasLeadNum
+                ? (parsed.isMainSummary ? `<span class="badge bg-success-subtle text-success border border-success-subtle me-1">หน้าหลัก #${parsed.leadLabel}</span>` : `<span class="badge bg-primary-subtle text-primary border border-primary-subtle me-1">ย่อย #${parsed.leadLabel}</span>`)
+                : (parsed.seqNum > 0 ? `(ไฟล์ที่ ${parsed.seqNum})` : '');
 
             const div = document.createElement('div');
             div.className = `file-item ${isFirstFileOfPerson ? 'summary-guess' : 'detail-guess'}`;
@@ -385,7 +532,7 @@
                     <i class="bi bi-file-earmark-pdf text-danger fs-5 me-2"></i>
                     <div>
                         <div class="fw-bold text-dark">${f.name}</div>
-                        <small class="text-muted">กลุ่มรายชื่อ: <strong>${parsed.personKey}</strong> ${parsed.seqNum > 0 ? `(ไฟล์ที่ ${parsed.seqNum})` : ''} | ${(f.size / 1024).toFixed(1)} KB</small>
+                        <small class="text-muted">${badgeText}กลุ่มรายชื่อ: <strong>${parsed.personKey}</strong> | ${(f.size / 1024).toFixed(1)} KB</small>
                     </div>
                 </div>
                 <div class="d-flex gap-1 flex-shrink-0">
@@ -428,25 +575,68 @@
         if (queuedFiles.length === 0) return;
 
         const sortStrategy = document.getElementById('mergeSortStrategy')?.value || 'smart_deed';
+        const jobId = 'merge_' + Date.now() + '_' + Math.random().toString(36).substr(2, 6);
         const formData = new FormData();
-        queuedFiles.forEach(f => formData.append('pdf_files', f));
+        let totalBytes = 0;
+        queuedFiles.forEach(f => {
+            formData.append('pdf_files', f);
+            totalBytes += f.size;
+        });
         formData.append('sort_strategy', sortStrategy);
+        formData.append('job_id', jobId);
+        formData.append('async_mode', '1');
+
+        const bar = document.getElementById('mergeProgressBar');
+        const badge = document.getElementById('mergeProgressBadge');
+        const stageTitle = document.getElementById('mergeStageTitle');
+        const statusDetail = document.getElementById('mergeStatusDetail');
+
+        bar.style.width = '2%';
+        badge.textContent = '2%';
+        stageTitle.textContent = `กำลังอัปโหลดไฟล์ PDF (${queuedFiles.length} ไฟล์)...`;
+        statusDetail.textContent = `กำลังส่งไฟล์เข้าสู่เซิร์ฟเวอร์ (0.00 / ${(totalBytes / (1024 * 1024)).toFixed(2)} MB)...`;
 
         mergeLoading.classList.remove('d-none');
         mergeResultSection.classList.add('d-none');
         mergeLoading.scrollIntoView({ behavior: 'smooth' });
 
-        try {
-            const res = await fetch("{{ url_for('merge_land_pdf_api') }}", {
-                method: 'POST',
-                body: formData
-            });
-            const data = await res.json();
+        const uploadMergeWithXhr = () => new Promise((resolve, reject) => {
+            const xhr = new XMLHttpRequest();
+            xhr.open('POST', "{{ url_for('merge_land_pdf_api') }}", true);
+            xhr.upload.onprogress = (ev) => {
+                if (ev.lengthComputable && ev.total > 0) {
+                    const upPct = Math.min(13, Math.max(2, Math.round((ev.loaded / ev.total) * 13)));
+                    bar.style.width = upPct + '%';
+                    badge.textContent = upPct + '%';
+                    const loadedMb = (ev.loaded / (1024 * 1024)).toFixed(2);
+                    const totalMb = (ev.total / (1024 * 1024)).toFixed(2);
+                    if (ev.loaded >= ev.total) {
+                        stageTitle.textContent = 'อัปโหลดครบแล้ว กำลังอ่านเลขโฉนดและจัดเรียงหน้า...';
+                        statusDetail.textContent = `รับไฟล์ครบ ${queuedFiles.length} ไฟล์ (${totalMb} MB) แล้ว กำลังเริ่มประมวลผล...`;
+                    } else {
+                        statusDetail.textContent = `กำลังส่งไฟล์เข้าสู่เซิร์ฟเวอร์ (${loadedMb} / ${totalMb} MB)...`;
+                    }
+                }
+            };
+            xhr.onload = () => {
+                try {
+                    resolve(JSON.parse(xhr.responseText));
+                } catch (err) {
+                    reject(new Error('เซิร์ฟเวอร์ตอบกลับผิดรูปแบบ (' + xhr.status + ')'));
+                }
+            };
+            xhr.onerror = () => reject(new Error('การเชื่อมต่อเครือข่ายขัดข้องขณะอัปโหลดไฟล์'));
+            xhr.send(formData);
+        });
 
+        const renderMergeSuccess = async (data) => {
+            bar.style.width = '100%';
+            badge.textContent = '100%';
+            stageTitle.textContent = 'รวมและจัดเรียงไฟล์เสร็จสมบูรณ์ 100%!';
             mergeLoading.classList.add('d-none');
 
-            if (!data.success) {
-                Swal.fire({ icon: 'error', title: 'เกิดข้อผิดพลาด', text: data.error || 'ไม่สามารถรวมไฟล์ได้' });
+            if (!data || !data.success) {
+                Swal.fire({ icon: 'error', title: 'เกิดข้อผิดพลาด', text: (data && data.error) || 'ไม่สามารถรวมไฟล์ได้' });
                 return;
             }
 
@@ -562,6 +752,54 @@
                     }
                 }
             }
+        };
+
+        try {
+            const initData = await uploadMergeWithXhr();
+
+            if (!initData.success) {
+                mergeLoading.classList.add('d-none');
+                Swal.fire({ icon: 'error', title: 'เกิดข้อผิดพลาด', text: initData.error || 'ไม่สามารถรวมไฟล์ได้' });
+                return;
+            }
+
+            if (!initData.async) {
+                await renderMergeSuccess(initData);
+                return;
+            }
+
+            // Poll background merge job progress until done === true
+            let pollTimer = setInterval(async () => {
+                try {
+                    const res = await fetch(`/api/upload-progress/${jobId}`);
+                    if (!res.ok) return;
+                    const info = await res.json();
+                    if (info && info.progress !== undefined) {
+                        const pct = Math.min(Math.max(info.progress, 13), info.done ? 100 : 98);
+                        bar.style.width = pct + '%';
+                        badge.textContent = pct + '%';
+                        if (info.message) {
+                            statusDetail.textContent = info.message;
+                            if (pct >= 88 && !info.done) {
+                                stageTitle.textContent = 'กำลังสร้างไฟล์ PDF รวม และไฟล์ Excel 25 คอลัมน์...';
+                            } else if (pct >= 14 && !info.done) {
+                                stageTitle.textContent = 'กำลังอ่านเลขโฉนดและจัดเรียงหน้า...';
+                            }
+                        }
+                    }
+                    if (info && info.done) {
+                        clearInterval(pollTimer);
+                        if (info.error) {
+                            mergeLoading.classList.add('d-none');
+                            Swal.fire({ icon: 'error', title: 'รวมไฟล์ไม่สำเร็จ', text: info.error });
+                            return;
+                        }
+                        if (info.result) {
+                            await renderMergeSuccess(info.result);
+                        }
+                    }
+                } catch (pollErr) {}
+            }, 450);
 
         } catch (err) {
             mergeLoading.classList.add('d-none');

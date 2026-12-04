@@ -6,6 +6,7 @@ ENV PYTHONDONTWRITEBYTECODE=1
 ENV PYTHONUNBUFFERED=1
 ENV PORT=8080
 ENV TESSDATA_PREFIX=/app/tessdata
+ENV OMP_THREAD_LIMIT=1
 
 # Install system dependencies & Tesseract OCR with Thai and English language packs
 RUN apt-get update && apt-get install -y --no-install-recommends \

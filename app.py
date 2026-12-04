@@ -270,6 +270,29 @@ def dashboard():
     return render_template('dashboard.html', active_doc_type=doc_type)
 
 MERGED_LAND_CACHE = {}
+CONVERSION_PROGRESS = {}
+_JOB_LAST_DISK_WRITE = {}
+
+def _job_file_path(job_id):
+    safe_id = re.sub(r'[^a-zA-Z0-9_\-]', '', str(job_id or ''))
+    return os.path.join(OUTPUT_FOLDER, f"job_{safe_id}.json") if safe_id else None
+
+def _set_job_progress(job_id, info):
+    if not job_id:
+        return
+    CONVERSION_PROGRESS[job_id] = info
+    now_ts = time.monotonic()
+    last_w = _JOB_LAST_DISK_WRITE.get(job_id, 0.0)
+    is_milestone = bool(info.get('done')) or info.get('progress', 0) <= 15 or info.get('progress', 0) >= 90
+    if is_milestone or (now_ts - last_w) >= 0.8:
+        _JOB_LAST_DISK_WRITE[job_id] = now_ts
+        jpath = _job_file_path(job_id)
+        if jpath:
+            try:
+                with open(jpath, 'w', encoding='utf-8') as jf:
+                    json.dump(info, jf, ensure_ascii=False)
+            except Exception:
+                pass
 
 @app.route('/pdf-merger')
 @login_required
@@ -283,15 +306,22 @@ def pdf_merger():
 @app.route('/api/merge-land-pdf', methods=['POST'])
 @login_required
 def merge_land_pdf_api():
-    user = database.get_user_by_id(session['user_id'])
+    user_id = session['user_id']
+    user = database.get_user_by_id(user_id)
     if not user_can_land(user):
         return jsonify({'success': False, 'error': 'บัญชีของคุณไม่มีสิทธิ์ใช้งานระบบรวมและแปลงไฟล์ที่ดิน กรุณาติดต่อผู้ดูแลระบบ'}), 403
     files = request.files.getlist('pdf_files')
     if not files or all(f.filename == '' for f in files):
         return jsonify({'success': False, 'error': 'กรุณาเลือกไฟล์ PDF อย่างน้อย 1 ไฟล์'}), 400
 
+    sort_strategy = request.form.get('sort_strategy', 'smart_deed').strip()
+    job_id = request.form.get('job_id', '').strip()
+    async_mode = request.form.get('async_mode', '').strip() == '1'
+    client_ip = request.headers.get('X-Forwarded-For', request.remote_addr)
+
     saved_paths = []
     orig_filenames = []
+    orig_names_map = {}
     unique_prefix = datetime.now().strftime('%Y%m%d_%H%M%S_') + uuid.uuid4().hex[:6]
 
     try:
@@ -302,58 +332,120 @@ def merge_land_pdf_api():
                 sp = os.path.join(UPLOAD_FOLDER, f"merge_{unique_prefix}_{idx+1}_{clean_name}")
                 f.save(sp)
                 saved_paths.append(sp)
+                orig_names_map[sp] = f.filename
 
         if not saved_paths:
             return jsonify({'success': False, 'error': 'ไม่พบไฟล์ PDF ที่ถูกต้อง'}), 400
 
-        sort_strategy = request.form.get('sort_strategy', 'smart_deed').strip()
         merged_pdf_name = f"Merged_Sorted_Land_{unique_prefix}.pdf"
         merged_pdf_path = os.path.join(OUTPUT_FOLDER, merged_pdf_name)
-
-        report, pages_meta = land_extractor.merge_and_sort_land_pdfs(
-            saved_paths, merged_pdf_path, sort_strategy=sort_strategy, return_pages_meta=True
-        )
-
-        # Also extract 25-column Excel from the pre-parsed pages (single pass, no double PDF parsing!)
-        records = land_extractor.extract_land_pdf_to_records(saved_paths, _preparsed_pages=pages_meta)
         excel_name = f"Export_Land_Merged_{unique_prefix}.xlsx"
         excel_path = os.path.join(OUTPUT_FOLDER, excel_name)
-        excel_exporter.export_land_records_to_excel(records, excel_path)
 
-        page_count = report.get('total_output_pages', len(records))
-        row_count = len(records)
-        first_orig = orig_filenames[0] if orig_filenames else merged_pdf_name
-        display_orig = first_orig if len(orig_filenames) == 1 else f"{first_orig} (+รวม {len(orig_filenames)} ไฟล์)"
-        client_ip = request.headers.get('X-Forwarded-For', request.remote_addr)
+        merged_pdf_url = url_for('download_file', filename=merged_pdf_name)
+        excel_url = url_for('download_file', filename=excel_name)
+        convert_page_url = url_for('dashboard', type='land', merged_id=unique_prefix)
 
-        log_id = database.log_conversion(
-            user_id=session['user_id'],
-            original_filename=f"[ข้อมูลที่ดิน] {display_orig}",
-            stored_filename=os.path.basename(saved_paths[0]),
-            page_count=page_count,
-            row_count=row_count,
-            excel_filename=excel_name,
-            status='success',
-            ip_address=client_ip
-        )
+        if job_id:
+            _set_job_progress(job_id, {
+                'progress': 14,
+                'message': f'รับไฟล์ครบ {len(saved_paths)} ไฟล์แล้ว กำลังอ่านเลขโฉนดและจัดเรียงหน้า...',
+                'done': False
+            })
 
-        payload = {
-            'success': True,
-            'doc_type': 'land',
-            'merged_id': unique_prefix,
-            'log_id': log_id,
-            'page_count': page_count,
-            'row_count': row_count,
-            'report': report,
-            'discrepancy_report': report,
-            'records': records,
-            'merged_pdf_url': url_for('download_file', filename=merged_pdf_name),
-            'excel_url': url_for('download_file', filename=excel_name),
-            'download_url': url_for('download_file', filename=excel_name),
-            'convert_page_url': url_for('dashboard', type='land', merged_id=unique_prefix)
-        }
-        MERGED_LAND_CACHE[unique_prefix] = payload
-        return jsonify(payload)
+        def on_merge_progress(current_page, total_pages):
+            if job_id:
+                pct = 15 + int((current_page / max(total_pages, 1)) * 70)
+                _set_job_progress(job_id, {
+                    'progress': pct,
+                    'message': f'กำลังอ่านเลขโฉนดและจับคู่หน้าที่ {current_page}/{total_pages} ({pct}%)...',
+                    'done': False
+                })
+
+        def _run_merge():
+            try:
+                report, pages_meta = land_extractor.merge_and_sort_land_pdfs(
+                    saved_paths,
+                    merged_pdf_path,
+                    sort_strategy=sort_strategy,
+                    progress_callback=on_merge_progress,
+                    return_pages_meta=True,
+                    orig_names_map=orig_names_map
+                )
+
+                if job_id:
+                    _set_job_progress(job_id, {
+                        'progress': 88,
+                        'message': 'จัดเรียงไฟล์ PDF เสร็จแล้ว กำลังสร้างตาราง Excel 25 คอลัมน์...',
+                        'done': False
+                    })
+
+                records = land_extractor.extract_land_pdf_to_records(saved_paths, _preparsed_pages=pages_meta)
+                excel_exporter.export_land_records_to_excel(records, excel_path)
+
+                page_count = report.get('total_output_pages', len(records))
+                row_count = len(records)
+                first_orig = orig_filenames[0] if orig_filenames else merged_pdf_name
+                display_orig = first_orig if len(orig_filenames) == 1 else f"{first_orig} (+รวม {len(orig_filenames)} ไฟล์)"
+
+                log_id = database.log_conversion(
+                    user_id=user_id,
+                    original_filename=f"[ข้อมูลที่ดิน] {display_orig}",
+                    stored_filename=os.path.basename(saved_paths[0]),
+                    page_count=page_count,
+                    row_count=row_count,
+                    excel_filename=excel_name,
+                    status='success',
+                    ip_address=client_ip
+                )
+
+                payload = {
+                    'success': True,
+                    'doc_type': 'land',
+                    'merged_id': unique_prefix,
+                    'log_id': log_id,
+                    'page_count': page_count,
+                    'row_count': row_count,
+                    'report': report,
+                    'discrepancy_report': report,
+                    'records': records,
+                    'merged_pdf_url': merged_pdf_url,
+                    'excel_url': excel_url,
+                    'download_url': excel_url,
+                    'convert_page_url': convert_page_url
+                }
+                MERGED_LAND_CACHE[unique_prefix] = payload
+                if job_id:
+                    _set_job_progress(job_id, {
+                        'progress': 100,
+                        'message': f'รวมและจัดเรียงไฟล์สำเร็จ ({page_count} หน้า / {row_count} แปลง)!',
+                        'done': True,
+                        'result': payload
+                    })
+                return payload, 200
+            except Exception as exc:
+                err_msg = f'เกิดข้อผิดพลาดในการรวมและจัดเรียงไฟล์: {str(exc)}'
+                if job_id:
+                    _set_job_progress(job_id, {
+                        'progress': 100,
+                        'message': err_msg,
+                        'error': err_msg,
+                        'done': True
+                    })
+                return {'success': False, 'error': err_msg}, 500
+
+        if async_mode and job_id:
+            t = threading.Thread(target=_run_merge, daemon=True)
+            t.start()
+            return jsonify({
+                'success': True,
+                'async': True,
+                'job_id': job_id,
+                'message': 'เริ่มรวมและจัดเรียงไฟล์ในเบื้องหลังแล้ว'
+            })
+
+        payload, status_code = _run_merge()
+        return jsonify(payload), status_code
     except Exception as e:
         return jsonify({'success': False, 'error': f'เกิดข้อผิดพลาดในการรวมและจัดเรียงไฟล์: {str(e)}'}), 500
 
@@ -398,24 +490,6 @@ def get_merged_land_result(merged_id):
 def history():
     conversions = database.get_user_conversions(session['user_id'])
     return render_template('history.html', conversions=conversions)
-
-CONVERSION_PROGRESS = {}
-
-def _job_file_path(job_id):
-    safe_id = re.sub(r'[^a-zA-Z0-9_\-]', '', str(job_id or ''))
-    return os.path.join(OUTPUT_FOLDER, f"job_{safe_id}.json") if safe_id else None
-
-def _set_job_progress(job_id, info):
-    if not job_id:
-        return
-    CONVERSION_PROGRESS[job_id] = info
-    jpath = _job_file_path(job_id)
-    if jpath:
-        try:
-            with open(jpath, 'w', encoding='utf-8') as jf:
-                json.dump(info, jf, ensure_ascii=False)
-        except Exception:
-            pass
 
 @app.route('/api/upload-progress/<job_id>')
 def upload_progress(job_id):

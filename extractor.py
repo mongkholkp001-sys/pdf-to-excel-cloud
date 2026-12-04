@@ -16,6 +16,7 @@ from PIL import Image
 import pytesseract
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+os.environ.setdefault('OMP_THREAD_LIMIT', '1')
 _DEFAULT_WORKERS = 2 if os.environ.get('RENDER') else min(4, max(2, (os.cpu_count() or 2)))
 OCR_WORKERS = int(os.environ.get('OCR_WORKERS', _DEFAULT_WORKERS))
 
