@@ -1149,22 +1149,77 @@ def extract_pdf_data(pdf_path, progress_callback=None, doc_type='uncertified', a
     use_gemini = bool(active_api_key and gemini_engine)
 
     if use_gemini:
-        records = []
-        for i, page in enumerate(doc):
-            page_num = i + 1
-            if progress_callback:
-                progress_callback(page_num, page_count)
-            rec = None
-            try:
-                rec = gemini_engine.extract_page_with_gemini(page, page_num=page_num, api_key=active_api_key)
-            except Exception as e:
-                print(f"[Gemini AI Fallback] Page {page_num} error: {e}. Switching to Local Engine.")
-                rec = None
-            if not rec:
-                rec = extract_page_certified(page, page_num) if doc_type == 'certified' else extract_page_data(page, page_num)
-            if rec:
-                records.append(rec)
+        page_results = [None] * page_count
+        done_count = 0
+        quota_hits = 0
+        gemini_disabled = False
+        g_workers = 4
+        g_batch = 4
+
+        def _gemini_or_local_worker(task_tuple):
+            p_idx, p_num, jpeg_bytes, pil_fallback, allow_gemini = task_tuple
+            hit_quota = False
+            if allow_gemini and jpeg_bytes is not None:
+                try:
+                    rec = gemini_engine.extract_image_bytes_with_gemini(
+                        jpeg_bytes, page_num=p_num, api_key=active_api_key, max_retries=1
+                    )
+                    if rec:
+                        if rec.get('address') and not rec.get('province'):
+                            rec.update(parse_address_components(rec['address']))
+                        return p_idx, rec, False
+                except Exception as exc:
+                    if hasattr(gemini_engine, 'GeminiQuotaError') and isinstance(exc, gemini_engine.GeminiQuotaError):
+                        hit_quota = True
+                    print(f"[Gemini AI Fallback] Page {p_num}: {exc}. Using Local Engine.")
+            txt = _ocr_pil_image_tha(pil_fallback)
+            parsed = parse_civil_lines(txt.splitlines(), page_num=p_num)
+            return p_idx, parsed, hit_quota
+
+        with ThreadPoolExecutor(max_workers=g_workers) as pool:
+            for b_start in range(0, page_count, g_batch):
+                b_end = min(page_count, b_start + g_batch)
+                batch_tasks = []
+                for idx in range(b_start, b_end):
+                    page = doc[idx]
+                    mode, payload = _prepare_civil_page_for_ocr(page, dpi=220, lut=_LUT_PRIMARY)
+                    if mode == 'blank':
+                        page_results[idx] = None
+                        done_count += 1
+                        if progress_callback:
+                            progress_callback(done_count, page_count)
+                    elif mode == 'text':
+                        page_results[idx] = parse_civil_lines(payload.splitlines(), page_num=idx + 1)
+                        done_count += 1
+                        if progress_callback:
+                            progress_callback(done_count, page_count)
+                    else:
+                        jbytes = None if gemini_disabled else gemini_engine.page_to_jpeg_bytes(page, dpi=150)
+                        batch_tasks.append((idx, idx + 1, jbytes, payload, not gemini_disabled))
+
+                if batch_tasks:
+                    futures = [pool.submit(_gemini_or_local_worker, t_item) for t_item in batch_tasks]
+                    for fut in as_completed(futures):
+                        p_idx, parsed, hit_q = fut.result()
+                        page_results[p_idx] = parsed
+                        if hit_q:
+                            quota_hits += 1
+                            if quota_hits >= 2:
+                                gemini_disabled = True
+                                print("[Gemini AI] Quota/Rate limit reached; seamlessly switching remaining pages to Local Engine.")
+                        done_count += 1
+                        if progress_callback:
+                            progress_callback(done_count, page_count)
+
+                del batch_tasks
+                try:
+                    fitz.TOOLS.store_shrink(100)
+                except Exception:
+                    pass
+                gc.collect()
+
         doc.close()
+        records = [r for r in page_results if r is not None]
         return _harmonize_batch_records(records)
 
     # Local high-speed, memory-bounded mini-batch parallel extraction

@@ -162,48 +162,70 @@ def _post_generate_content(api_key, payload, timeout=45):
     return last_resp, (candidates[0] if candidates else "gemini-2.5-flash")
 
 
-def page_to_base64_image(page, dpi=200):
-    """Render PyMuPDF page to high-quality JPEG/PNG base64 string."""
-    pix = page.get_pixmap(dpi=dpi)
-    img_bytes = pix.tobytes("jpeg")
-    return base64.b64encode(img_bytes).decode("utf-8")
+class GeminiQuotaError(RuntimeError):
+    """Raised when Gemini API returns 429 Too Many Requests / Quota Exhausted."""
+    pass
 
 
-def extract_page_with_gemini(page, page_num=1, api_key=None, max_retries=2):
+def page_to_jpeg_bytes(page, dpi=150):
+    """Render active body area of a PyMuPDF page to compact JPEG bytes."""
+    rect = page.rect
+    clip_rect = fitz.Rect(15, 75, max(rect.width - 10, 200), min(rect.height - 60, 720))
+    pix = page.get_pixmap(dpi=dpi, clip=clip_rect)
+    return pix.tobytes("jpeg", jpg_quality=82)
+
+
+def page_to_base64_image(page, dpi=150):
+    """Render PyMuPDF page to high-quality JPEG base64 string."""
+    return base64.b64encode(page_to_jpeg_bytes(page, dpi=dpi)).decode("utf-8")
+
+
+def extract_image_bytes_with_gemini(img_bytes, page_num=1, api_key=None, max_retries=1):
     """
-    Extracts Thai Civil Registration data from a PDF page using Gemini Flash Vision.
-    Returns a standardized dictionary ready for Excel export.
+    Thread-safe Gemini Flash Vision extractor taking pre-rendered JPEG bytes.
+    Disables thinking budget on Gemini 2.5 models for 4-5x faster throughput.
     """
     if not api_key:
         raise ValueError("Gemini API key is required")
 
-    img_b64 = page_to_base64_image(page, dpi=200)
+    img_b64 = base64.b64encode(img_bytes).decode("utf-8")
 
-    payload = {
-        "contents": [
-            {
-                "parts": [
-                    {
-                        "inline_data": {
-                            "mime_type": "image/jpeg",
-                            "data": img_b64
-                        }
-                    },
-                    {
-                        "text": SYSTEM_PROMPT + "\n\nตัวอย่าง JSON schema ที่ต้องตอบกลับ:\n" + json.dumps(JSON_SCHEMA_EXAMPLE, ensure_ascii=False)
-                    }
-                ]
-            }
-        ],
-        "generationConfig": {
+    def _build_payload(include_thinking_zero=True):
+        gen_cfg = {
             "response_mime_type": "application/json",
             "temperature": 0.1
         }
-    }
+        if include_thinking_zero:
+            gen_cfg["thinkingConfig"] = {"thinkingBudget": 0}
+        return {
+            "contents": [
+                {
+                    "parts": [
+                        {
+                            "inline_data": {
+                                "mime_type": "image/jpeg",
+                                "data": img_b64
+                            }
+                        },
+                        {
+                            "text": SYSTEM_PROMPT + "\n\nตัวอย่าง JSON schema ที่ต้องตอบกลับ:\n" + json.dumps(JSON_SCHEMA_EXAMPLE, ensure_ascii=False)
+                        }
+                    ]
+                }
+            ],
+            "generationConfig": gen_cfg
+        }
 
+    include_thinking = True
     for attempt in range(max_retries + 1):
         try:
-            resp, used_model = _post_generate_content(api_key, payload, timeout=45)
+            payload = _build_payload(include_thinking_zero=include_thinking)
+            resp, used_model = _post_generate_content(api_key, payload, timeout=30)
+            if resp is not None and resp.status_code == 400 and include_thinking and "thinking" in (resp.text or "").lower():
+                include_thinking = False
+                payload = _build_payload(include_thinking_zero=False)
+                resp, used_model = _post_generate_content(api_key, payload, timeout=30)
+
             if resp is not None and resp.status_code == 200:
                 res_data = resp.json()
                 candidates = res_data.get("candidates", [])
@@ -219,13 +241,13 @@ def extract_page_with_gemini(page, page_num=1, api_key=None, max_retries=2):
 
                         # Clean up mother / father names if any label leaked
                         if record.get("mother_name"):
-                            m_name = record["mother_name"]
+                            m_name = str(record["mother_name"])
                             for bad in ["มารดาชื่อ", "ชื่อ", "สัญชาติ", "ไทย", "-", ":", "."]:
                                 m_name = m_name.replace(bad, "")
                             record["mother_name"] = m_name.strip()
 
                         if record.get("father_name"):
-                            f_name = record["father_name"]
+                            f_name = str(record["father_name"])
                             for bad in ["บิดาชื่อ", "ชื่อ", "สัญชาติ", "ไทย", "-", ":", "."]:
                                 f_name = f_name.replace(bad, "")
                             record["father_name"] = f_name.strip()
@@ -234,18 +256,31 @@ def extract_page_with_gemini(page, page_num=1, api_key=None, max_retries=2):
             else:
                 status_code = resp.status_code if resp is not None else "NoResponse"
                 err_msg = resp.text if resp is not None else "No response"
-                print(f"[Gemini API Error {status_code} ({used_model})] Attempt {attempt+1}: {err_msg}")
+                print(f"[Gemini API Error {status_code} ({used_model})] Attempt {attempt+1}: {err_msg[:200]}")
+                if status_code in (429, 403):
+                    raise GeminiQuotaError(f"Gemini API quota/rate-limit ({status_code})")
                 if attempt < max_retries:
-                    time.sleep(2)
+                    time.sleep(1)
                     continue
-                raise RuntimeError(f"Gemini API error ({status_code}): {err_msg}")
+                raise RuntimeError(f"Gemini API error ({status_code}): {err_msg[:200]}")
+        except GeminiQuotaError:
+            raise
         except Exception as e:
             if attempt < max_retries:
-                time.sleep(2)
+                time.sleep(1)
                 continue
             raise e
 
     raise RuntimeError("Failed to extract data using Gemini AI")
+
+
+def extract_page_with_gemini(page, page_num=1, api_key=None, max_retries=1):
+    """
+    Extracts Thai Civil Registration data from a PDF page using Gemini Flash Vision.
+    Returns a standardized dictionary ready for Excel export.
+    """
+    img_bytes = page_to_jpeg_bytes(page, dpi=150)
+    return extract_image_bytes_with_gemini(img_bytes, page_num=page_num, api_key=api_key, max_retries=max_retries)
 
 
 def test_gemini_connection(api_key):
