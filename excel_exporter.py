@@ -31,9 +31,11 @@ def export_records_to_excel(records, output_path):
     ws1.append(headers1)
     
     for r in records:
-        full_name = f"{r.get('title','')}{r.get('fname','')} {r.get('lname','')}".strip()
+        full_name = (r.get('full_name') or '').strip()
         if not full_name:
-            full_name = r.get('full_name', '')
+            t_str = r.get('title', '')
+            sep = ' ' if (('.' in t_str or t_str.endswith('หญิง')) and not t_str.startswith(('น.ส.', 'ด.ช.', 'ด.ญ.', 'ม.ร.ว.', 'ม.ล.', 'เด็กหญิง'))) else ''
+            full_name = f"{t_str}{sep}{r.get('fname','')} {r.get('lname','')}".strip()
             
         ws1.append([
             r.get('no', 1),

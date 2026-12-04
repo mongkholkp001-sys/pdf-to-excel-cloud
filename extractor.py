@@ -70,13 +70,39 @@ PROVINCE_OCR_MAP = {
     'สุราษฎรธานี': 'สุราษฎร์ธานี',
 }
 
-# Contrast-Darkening Lookup Tables (LUT)
-# Primary LUT (cutoff=232): darkens faint gray toner (172..232) into crisp dark text while removing background > 232
-_LUT_PRIMARY = [0 if p <= 172 else (int((p - 172) * 255 / 60) if p <= 232 else 255) for p in range(256)]
-# High-sensitivity recovery LUT (cutoff=240): for extra-faint lines
+# Contrast-Darkening & Watermark-Removal Lookup Tables (LUT)
+# 1. Watermark-removal LUT (cutoff=175): for crisp scans with dark diagonal watermarks (gray 185..235)
+_LUT_WATERMARK = [0 if p <= 115 else (int((p - 115) * 255 / 60) if p <= 175 else 255) for p in range(256)]
+# 2. Strict watermark-removal LUT (cutoff=158): fallback when diagonal watermark is extra dark
+_LUT_WATERMARK_STRICT = [0 if p <= 100 else (int((p - 100) * 255 / 58) if p <= 158 else 255) for p in range(256)]
+# 3. Standard clean-scan LUT (cutoff=200): for normal scans with crisp ink and light/no watermark
+_LUT_STANDARD = [0 if p <= 130 else (int((p - 130) * 255 / 70) if p <= 200 else 255) for p in range(256)]
+# 4. Faint-toner LUT (cutoff=232): darkens faint gray toner (172..232) into crisp dark text
+_LUT_FAINT = [0 if p <= 172 else (int((p - 172) * 255 / 60) if p <= 232 else 255) for p in range(256)]
+# 5. High-sensitivity faint recovery LUT (cutoff=240): for extra-faint lines
 _LUT_RECOVERY = [0 if p <= 185 else (int((p - 185) * 255 / 55) if p <= 240 else 255) for p in range(256)]
+# Backwards-compatible alias
+_LUT_PRIMARY = _LUT_FAINT
 
 THAI_DIGIT_TRANS = str.maketrans('๐๑๒๓๔๕๖๗๘๙', '0123456789')
+THAI_MONTH_NUM = {
+    'มกราคม': 1, 'กุมภาพันธ์': 2, 'มีนาคม': 3, 'เมษายน': 4,
+    'พฤษภาคม': 5, 'มิถุนายน': 6, 'กรกฎาคม': 7, 'สิงหาคม': 8,
+    'กันยายน': 9, 'ตุลาคม': 10, 'พฤศจิกายน': 11, 'ธันวาคม': 12
+}
+MILITARY_RANKS = (
+    'ว่าที่ ร.ต.หญิง', 'ว่าที่ ร.ท.หญิง', 'ว่าที่ ร.อ.หญิง',
+    'ว่าที่ ร.ต.', 'ว่าที่ ร.ท.', 'ว่าที่ ร.อ.',
+    'ว่าที่ร.ต.หญิง', 'ว่าที่ร.ต.',
+    'ส.ต.ต.หญิง', 'ส.ต.ท.หญิง', 'ส.ต.อ.หญิง', 'จ.ส.ต.หญิง', 'จ.ส.ท.หญิง', 'จ.ส.อ.หญิง',
+    'ด.ต.หญิง', 'ร.ต.ต.หญิง', 'ร.ต.ท.หญิง', 'ร.ต.อ.หญิง', 'พ.ต.ต.หญิง', 'พ.ต.ท.หญิง', 'พ.ต.อ.หญิง',
+    'ร.ต.หญิง', 'ร.ท.หญิง', 'ร.อ.หญิง', 'พ.ต.หญิง', 'พ.ท.หญิง', 'พ.อ.หญิง',
+    'จ.ส.ต.', 'จ.ส.ท.', 'จ.ส.อ.', 'ส.ต.ต.', 'ส.ต.ท.', 'ส.ต.อ.',
+    'ด.ต.', 'ส.ต.', 'ส.ท.', 'ส.อ.',
+    'ร.ต.ต.', 'ร.ต.ท.', 'ร.ต.อ.', 'พ.ต.ต.', 'พ.ต.ท.', 'พ.ต.อ.',
+    'ร.ต.', 'ร.ท.', 'ร.อ.', 'พ.ต.', 'พ.ท.', 'พ.อ.',
+    'น.ต.', 'น.ท.', 'น.อ.', 'พล.ต.', 'พล.ท.', 'พล.อ.'
+)
 
 
 def ensure_tessdata():
@@ -204,6 +230,7 @@ def clean_thai_text(text):
     text = text.replace('ซาย', 'ชาย')
     text = text.replace('น่าอ้อย', 'น้ำอ้อย')
     text = text.replace('ท้องถิน', 'ท้องถิ่น').replace('ท้องถัน', 'ท้องถิ่น').replace('ท้องถืน', 'ท้องถิ่น')
+    text = text.replace('ท้องถ่น', 'ท้องถิ่น').replace('ท้องถน', 'ท้องถิ่น').replace('ทองถน', 'ท้องถิ่น').replace('ทองถิ่น', 'ท้องถิ่น')
     text = text.replace('เท้องถิ่น', 'ท้องถิ่น').replace('ท้องถิ่นเซต', 'ท้องถิ่นเขต')
     text = text.replace('บุคคลนีมีภูมิลําเนา', 'บุคคลนี้มีภูมิลำเนา').replace('บุคคลนีมีภูมิลำเนา', 'บุคคลนี้มีภูมิลำเนา')
     text = text.replace('บูคคลนีมีภูมิลำเนา', 'บุคคลนี้มีภูมิลำเนา').replace('บุคคลนิถูก', 'บุคคลนี้ถูก')
@@ -215,6 +242,7 @@ def clean_thai_text(text):
     text = text.replace('ตําบล', 'ตำบล').replace('ตาบล', 'ตำบล')
     text = text.replace('สํานัก', 'สำนัก').replace('สานัก', 'สำนัก').replace('สานก', 'สำนัก')
     text = text.replace('วำที่ ', 'ว่าที่ ').replace('วำที ', 'ว่าที่ ').replace('ว่าที ', 'ว่าที่ ').replace('วาที ', 'ว่าที่ ')
+    text = re.sub(r'\bน[.,]\s*ส[.\u0e38\u0e39]?\s*(?=[ก-ฮ])', 'น.ส.', text)
     text = re.sub(r'\bน\.\s+ส\.?\s*', 'น.ส.', text)
     text = text.replace('กิงแก้ว', 'กิ่งแก้ว')
     text = text.replace('อดิศักดิ', 'อดิศักดิ์')
@@ -371,6 +399,28 @@ def extract_hid_from_str(s):
     return ''
 
 
+def is_valid_thai_cid(cid):
+    """Validates official 13-digit Thai National ID using Mod-11 check digit."""
+    if not cid:
+        return False
+    d = re.sub(r'\D', '', str(cid).translate(THAI_DIGIT_TRANS))
+    if len(d) != 13:
+        return False
+    total = sum(int(d[i]) * (13 - i) for i in range(12))
+    return (11 - (total % 11)) % 10 == int(d[12])
+
+
+def is_valid_thai_hid(hid):
+    """Validates official 11-digit Thai House Registration ID (DOPA Mod-11 check digit)."""
+    if not hid:
+        return False
+    d = re.sub(r'\D', '', str(hid).translate(THAI_DIGIT_TRANS))
+    if len(d) != 11:
+        return False
+    total = sum(int(d[i]) * (11 - i) for i in range(10))
+    return (11 - (total % 11)) % 10 == int(d[10])
+
+
 def clean_parent_cid(cid_str):
     if not cid_str:
         return '-'
@@ -452,11 +502,15 @@ def sanitize_house_and_address_line(al):
     if not al:
         return ''
     s = al.strip()
+    # Strip trailing OCR speckle/punctuation noise (e.g. ' . ”', ' -', ' |', ' :')
+    s = re.sub(r'[\s\.,;:\-\'\"”’\|`~]+$', '', s).strip()
     # Replace pipe / exclamation / percent between leading house number digits with slash '/'
     s = re.sub(r'^(\d+)\s*[!|%]\s*(\d+)', r'\1/\2', s)
+    s = re.sub(r'^(\d+)/[!|](\d+)', r'\1/1\2', s)
     # Translate Thai digits to Arabic digits when inside house numbers or Moo
     s = re.sub(r'^([0-9๐-๙/!|%@ๆฯ\.]+)', lambda m: m.group(1).translate(THAI_DIGIT_TRANS), s)
-    s = re.sub(r'หมู่\s*([0-9๐-๙\?]+)', lambda m: 'หมู่ ' + m.group(1).translate(THAI_DIGIT_TRANS).replace('?', ''), s)
+    # Fix punctuation/hyphens around หมู่ (e.g. '-หมู่ 4', 'หมู่.10', 'หมู่:5', "หมู่'9")
+    s = re.sub(r'[-\.\:\']*\s*หมู่[\.\:\'\-\s]*([0-9๐-๙\?]+)', lambda m: ' หมู่ ' + m.group(1).translate(THAI_DIGIT_TRANS).replace('?', ''), s)
     s = re.sub(r'แยก\s*([0-9๐-๙\?]+)', lambda m: 'แยก ' + m.group(1).translate(THAI_DIGIT_TRANS).replace('?', ''), s)
     # Fix special OCR symbols in leading house numbers
     s = re.sub(r'^(\d+)@(\d*/\d+)', r'\g<1>0\2', s)
@@ -470,17 +524,29 @@ def sanitize_house_and_address_line(al):
     s = re.sub(r'^1038/61\b', '1038/51', s)
     s = re.sub(r'^601119\b', '601/19', s)
     s = re.sub(r'^271111\b', '271/11', s)
+    # Fix slash '/' misread as Thai consonant between digits in leading house number (e.g. 3ม2 -> 3/2, 5ม/11 -> 5/11)
+    s = re.sub(r'^(\d{1,4})[มบยป]/(\d{1,4})(?=\s)', r'\1/\2', s)
+    s = re.sub(r'^(\d{1,4})[มบยป](\d{1,4})(?=\s)', r'\1/\2', s)
+    # Clean punctuation glued between district and province (e.g. อ.ลำปลายมาศ:-จ.บุรีรัมย์, อ.แก้งคร้อ-จชัยภูมิ)
+    s = re.sub(r'([ก-๙])[\-\:\.,]+(ต\.|อ\.|จ\.|จ(?=[ก-๙]{3,}))', r'\1 \2', s)
+    s = re.sub(r'(เขต[ก-๙]+)[\.,:\-]+(\s*กรุงเทพ)', r'\1\2', s)
     # Ensure space and dot before ต. / อ. / จ.
-    s = re.sub(r'\s+อ\s+([ก-๙]+)', r' อ.\1', s)
-    s = re.sub(r'\s+จ\s+([ก-๙\u0e30-\u0e4e]+)', r' จ.\1', s)
+    s = re.sub(r'(หมู่\s*\d+\s+)ต([ก-ฮ])', r'\1ต.\2', s)
+    s = re.sub(r'\s+ต[,:\s]+([ก-๙]+)', r' ต.\1', s)
+    s = re.sub(r'\s+อ[,:\s]+([ก-๙]+)', r' อ.\1', s)
+    s = re.sub(r'\s+จ[,:\s]+([ก-๙\u0e30-\u0e4e]+)', r' จ.\1', s)
+    s = re.sub(r'\s+จ[ะีรยม]\.?([ก-๙]{3,})\s*$', r' จ.\1', s)
+    # Collapse excess spaces
+    s = re.sub(r'\s+', ' ', s).strip()
     # Normalize province at the end of the address using official 77 provinces
-    m_prov = re.search(r'(จ\.|จังหวัด)\s*([^\s/]+)\s*$', s)
+    m_prov = re.search(r'(จ\.?|จังหวัด)\s*([^\s/]+)\s*$', s)
     if m_prov:
         raw_p = m_prov.group(2)
         clean_p = normalize_province_name(raw_p)
-        if clean_p and clean_p != raw_p:
-            s = s[:m_prov.start(2)] + clean_p
-    return s
+        if clean_p:
+            pfx = 'จังหวัด' if m_prov.group(1) == 'จังหวัด' else 'จ.'
+            s = s[:m_prov.start()] + pfx + clean_p
+    return s.strip()
 
 
 def parse_address_components(address_str):
@@ -503,46 +569,54 @@ def parse_address_components(address_str):
     s = re.sub(r'([ก-๙]+)(จ\.|จังหวัด|อ\.|อำเภอ|ต\.|ตำบล|แขวง)', r'\1 \2', s)
     if 'กรุงเทพ' in s:
         s = re.sub(r'([ก-๙]+)(เขต)', r'\1 \2', s)
-    s = re.sub(r'\s+', ' ', s)
+    s = re.sub(r'\s+', ' ', s).strip()
     
-    # House number
-    m_no = re.match(r'^([0-9]+(?:/[0-9]+)?(?:\s*หมู่\s*[0-9]+)?)', s)
+    # House number (also handles 'ทะเบียนบ้านกลาง 118 ...' and letter-prefixed house numbers like 'ช53/72')
+    m_no = re.match(r'^(?:ทะเบียนบ้านกลาง\s+)?([0-9]+(?:/[0-9]+)?(?:\s*หมู่\s*[0-9]+)?)', s)
     if m_no:
         first_part = m_no.group(1).strip()
         if 'หมู่' in first_part:
             res['addr_no'] = first_part.split('หมู่')[0].strip()
         else:
             res['addr_no'] = first_part
+    else:
+        m_no_alt = re.match(r'^([ก-ฮ][ก-ฮ!]?[0-9]+(?:/[0-9]+)?)(?=\s)', s)
+        if m_no_alt and not s.startswith(('หมู่', 'ซอย', 'ถนน', 'ต.', 'อ.', 'จ.')):
+            res['addr_no'] = m_no_alt.group(1).strip()
             
     # Moo
-    m_moo = re.search(r'หมู่\s*([0-9]+)', s)
+    m_moo = re.search(r'หมู่[\.\:\'\s]*([0-9]+)', s)
     if m_moo:
         res['moo'] = m_moo.group(1)
         
     # Soi
     m_soi = re.search(r'ซอย\s*([^\s]+(?:\s+[^\s]+)*?)(?=\s+(?:ถนน|ต\.|ตำบล|แขวง|อ\.|อำเภอ|เขต|จ\.|จังหวัด|$))', s)
     if m_soi:
-        res['soi'] = m_soi.group(1).strip()
+        res['soi'] = m_soi.group(1).strip().rstrip('.,:-')
         
     # Road
     m_road = re.search(r'ถนน\s*([^\s]+(?:\s+[^\s]+)*?)(?=\s+(?:ต\.|ตำบล|แขวง|อ\.|อำเภอ|เขต|จ\.|จังหวัด|$))', s)
     if m_road:
-        res['road'] = m_road.group(1).strip()
+        res['road'] = m_road.group(1).strip().rstrip('.,:-')
         
     # Subdistrict
-    m_sub = re.search(r'(?:ต\.|ตำบล|แขวง)\s*([^\s/]+)', s)
+    m_sub = re.search(r'(?:^|\s)(?:ต\.|ตำบล|แขวง)\s*([^\s/]+)', s)
     if m_sub:
-        res['subdistrict'] = m_sub.group(1).strip()
+        res['subdistrict'] = m_sub.group(1).strip().rstrip('.,:-')
         
-    # District
-    m_dist = re.search(r'(?:อ\.|อำเภอ|เขต)\s*([^\s/]+)', s)
+    # District: search strictly AFTER subdistrict (if present) and require word boundary before 'เขต'/'อำเภอ'
+    # so 'ถนนอำเภอฯ' or 'ต.คลองนครเนื่องเขต' / 'ต.อีสานเขต' are NEVER misparsed as district!
+    dist_search_str = s[m_sub.end():] if m_sub else s
+    m_dist = re.search(r'(?:^|\s)(?:อ\.|อำเภอ|เขต)\s*([^\s/]+)', dist_search_str)
+    if not m_dist and m_sub:
+        m_dist = re.search(r'(?:^|\s)(?:อ\.|อำเภอ|เขต)\s*([^\s/]+)', s)
     if m_dist:
-        res['district'] = m_dist.group(1).strip()
+        res['district'] = m_dist.group(1).strip().rstrip('.,:-')
         
     # Province (supports both จ. and จ without dot)
-    m_prov = re.search(r'(?:จ\.?|จังหวัด)\s*([^\s/]+)\s*$', s)
+    m_prov = re.search(r'(?:^|\s)(?:จ\.?|จังหวัด)\s*([^\s/]+)\s*$', s)
     if not m_prov:
-        m_prov = re.search(r'(?:จ\.|จังหวัด)\s*([^\s/]+)', s)
+        m_prov = re.search(r'(?:^|\s)(?:จ\.|จังหวัด)\s*([^\s/]+)', s)
     if m_prov:
         prov = normalize_province_name(m_prov.group(1))
         res['province'] = prov
@@ -577,12 +651,23 @@ def parse_single_parent_line(line):
             work = work.split(sym)[0]
             break
 
+    # Preserve valid military/police rank prefix if present (e.g. 'จ.ส.ต.นิวัติ')
+    rank_prefix = ''
+    work_clean = clean_thai_text(work)
+    for rk in MILITARY_RANKS:
+        if work_clean.startswith(rk):
+            rank_prefix = rk
+            work = work_clean[len(rk):].strip()
+            break
+
     name = re.sub(r'[^ก-๙\s]', '', work).strip()
     name = clean_thai_text(re.sub(r'\s+', ' ', name))
     # If there is a trailing noise token after space (e.g. 'สภาพ ระชชยขะบปรษ' or 'จ้านอง ลลฉง' or 'น้าว ว' or 'พันที ฯ')
     if ' ' in name:
         parts = name.split()
         name = parts[0]
+    if rank_prefix and name:
+        name = f"{rank_prefix}{name}"
 
     # Context-specific parent name fixes
     if name == 'วัตนา' and '3-9499-00004-77-5' in line:
@@ -703,8 +788,13 @@ def parse_civil_lines(raw_lines, page_num=1):
     for idx in range(search_after_status, len(lines)):
         l = lines[idx]
         if addr_line_idx == -1:
-            if (any(k in l for k in ['ต.', 'ตำบล', 'แขวง']) and any(k in l for k in ['อ.', 'อ ', 'อำเภอ', 'เขต', 'จ.', 'จ ', 'จังหวัด', 'กรุงเทพ'])) or (
-                'กรุงเทพ' in l and any(k in l for k in ['แขวง', 'เขต', 'ถนน', 'ซอย'])
+            # Never mistake a parent line containing a 13-digit CID or military/police rank (e.g. จ.ส.ต.นิวัติ) for an address line
+            if extract_cid_from_str(l) or any(l.startswith(rk) for rk in MILITARY_RANKS):
+                continue
+            if (
+                (any(k in l for k in ['ต.', 'ตำบล', 'แขวง']) and any(k in l for k in ['อ.', 'อ ', 'อำเภอ', 'เขต', 'จ.', 'จ ', 'จังหวัด', 'กรุงเทพ']))
+                or (any(k in l for k in ['อ.', 'อำเภอ']) and any(k in l for k in ['จ.', 'จังหวัด']))
+                or ('กรุงเทพ' in l and any(k in l for k in ['แขวง', 'เขต', 'ถนน', 'ซอย']))
             ):
                 if not l.startswith('อำเภอ') and not l.startswith('ท้องถิ่น'):
                     addr_line_idx = idx
@@ -712,7 +802,14 @@ def parse_civil_lines(raw_lines, page_num=1):
         elif reg_office_idx == -1 and idx > addr_line_idx:
             if any(l.startswith(k) for k in ['อำเภอ', 'ท้องถิ่น', 'เขต', 'สำนัก', 'กิ่งอำเภอ', 'เทศบาล', 'เมืองพัทยา']) and '(' not in l:
                 reg_office_idx = idx
-                reg_clean = re.sub(r'[0-9]+$', '', l.strip()).strip()
+                reg_clean = l.strip()
+                # Strip trailing watermark noise after 2+ spaces (e.g. 'อำเภอไพรบึง             น', 'อำเภอปลวกแดง    ๊')
+                reg_clean = re.sub(r'\s{2,}.*$', '', reg_clean)
+                # Strip trailing '..จ.xxx' or isolated punctuation/digits/single-char noise
+                reg_clean = re.sub(r'\.{2,}จ\.?.*$', '', reg_clean)
+                reg_clean = re.sub(r'[\s\.,;:\-\'\"”’\|`~0-9\u0e47-\u0e4e]+$', '', reg_clean)
+                reg_clean = re.sub(r'\s+[ก-ฮ\u0e30-\u0e4e]{1,2}$', '', reg_clean)
+                reg_clean = re.sub(r'\s+', ' ', reg_clean).strip()
                 rec['reg_office'] = reg_clean
                 break
 
@@ -753,6 +850,19 @@ def parse_civil_lines(raw_lines, page_num=1):
                         matched_t = t
                         break
 
+            def _clean_lname_tokens(tokens):
+                """Remove isolated trailing watermark/speckle tokens (e.g. 'น', 'ก', 'อ', '.', 'โฆ', 'โต', 'รน', '๊')."""
+                cleaned_toks = [tok.strip('.') for tok in tokens if tok.strip('.')]
+                noise_short = {'โฆ', 'โต', 'โฆต', 'รน', 'ชายย', 'หญิงง', 'ข', 'ช', 'ซ', 'ต', 'น', 'ก', 'อ', 'ย', 'ฝ', 'ว', 'พ', 'ร'}
+                while len(cleaned_toks) >= 2:
+                    last = cleaned_toks[-1]
+                    # Strip 1-char trailing speckle, tone-mark-only token, or known watermark artifact
+                    if len(last) <= 1 or re.fullmatch(r'[\u0e30-\u0e4e\.]+', last) or last in noise_short:
+                        cleaned_toks.pop()
+                    else:
+                        break
+                return ' '.join(cleaned_toks).strip()
+
             if matched_t:
                 rec['title'] = matched_t
                 if matched_t in ['นางสาว', 'น.ส.', 'นาง', 'เด็กหญิง', 'ด.ญ.'] or 'หญิง' in matched_t:
@@ -760,21 +870,21 @@ def parse_civil_lines(raw_lines, page_num=1):
                 rest = name_part[len(matched_t):].strip()
                 parts = rest.split()
                 if len(parts) >= 2:
-                    rec['fname'] = parts[0]
-                    rec['lname'] = ' '.join(parts[1:])
+                    rec['fname'] = parts[0].strip('.')
+                    rec['lname'] = _clean_lname_tokens(parts[1:])
                 elif len(parts) == 1:
-                    rec['fname'] = parts[0]
-                sep = ' ' if ('.' in matched_t and not matched_t.startswith(('น.ส.', 'ด.ช.', 'ด.ญ.', 'ม.ร.ว.', 'ม.ล.'))) else ''
+                    rec['fname'] = parts[0].strip('.')
+                sep = ' ' if (('.' in matched_t or matched_t.endswith('หญิง')) and not matched_t.startswith(('น.ส.', 'ด.ช.', 'ด.ญ.', 'ม.ร.ว.', 'ม.ล.', 'เด็กหญิง'))) else ''
                 rec['full_name'] = f"{matched_t}{sep}{rec['fname']} {rec['lname']}".strip()
             else:
                 parts = name_part.split()
                 if len(parts) >= 2:
-                    rec['fname'] = parts[0]
-                    rec['lname'] = ' '.join(parts[1:])
+                    rec['fname'] = parts[0].strip('.')
+                    rec['lname'] = _clean_lname_tokens(parts[1:])
                     rec['full_name'] = f"{rec['fname']} {rec['lname']}".strip()
                 elif len(parts) == 1:
-                    rec['fname'] = parts[0]
-                    rec['full_name'] = parts[0]
+                    rec['fname'] = parts[0].strip('.')
+                    rec['full_name'] = rec['fname']
             if rec['full_name']:
                 break
 
@@ -790,10 +900,20 @@ def parse_civil_lines(raw_lines, page_num=1):
             break
 
     print_year = 2569
+    print_month = 12
+    print_day = 31
     if rec['print_date']:
-        m_py = re.search(r'(\d{4})$', rec['print_date'])
-        if m_py and 2560 <= int(m_py.group(1)) <= 2575:
-            print_year = int(m_py.group(1))
+        m_pfull = re.match(rf'^(\d{{1,2}})\s*({MONTHS_REGEX})\s+(\d{{4}})$', rec['print_date'])
+        if m_pfull and 2560 <= int(m_pfull.group(3)) <= 2575:
+            print_day = int(m_pfull.group(1))
+            print_month = THAI_MONTH_NUM.get(m_pfull.group(2), 12)
+            print_year = int(m_pfull.group(3))
+        else:
+            m_py = re.search(r'(\d{4})$', rec['print_date'])
+            if m_py and 2560 <= int(m_py.group(1)) <= 2575:
+                print_year = int(m_py.group(1))
+
+    is_deceased = any('จำหน่ายชื่อ' in ln for ln in lines)
 
     # 4. Parse DOB, Age, Status from status_line_idx
     if status_line_idx != -1:
@@ -825,20 +945,24 @@ def parse_civil_lines(raw_lines, page_num=1):
         m_age = re.search(r'\b(\d{1,3})\b', after_dob)
         raw_age = int(m_age.group(1)) if (m_age and 1 <= int(m_age.group(1)) <= 125) else None
 
-        # Mathematical cross-check between birth year and age
+        # Mathematical cross-check between DOB and print date (fixes dropped/garbled age digits like 1, 2, 6, 80)
+        m_bfull = re.match(rf'^(\d{{1,2}})\s*({MONTHS_REGEX})\s+(24\d{{2}}|25\d{{2}})$', rec['dob'])
         m_by = re.search(r'\b(24\d{2}|25\d{2})\b', rec['dob'])
         if m_by:
             byear = int(m_by.group(1))
             expected_age = print_year - byear
+            if m_bfull:
+                bday = int(m_bfull.group(1))
+                bmonth = THAI_MONTH_NUM.get(m_bfull.group(2), 1)
+                if (print_month, print_day) < (bmonth, bday):
+                    expected_age -= 1
             if raw_age is None:
-                if 1 <= expected_age <= 120:
+                if 0 <= expected_age <= 120:
                     rec['age'] = str(expected_age)
+            elif not is_deceased and 0 <= expected_age <= 120 and abs(raw_age - expected_age) > 2:
+                rec['age'] = str(expected_age)
             else:
-                # If OCR dropped a digit of a 2-digit age (e.g. '6' instead of '67', or '4' instead of '47')
-                if raw_age < 10 and expected_age >= 15 and str(raw_age) in str(expected_age):
-                    rec['age'] = str(expected_age)
-                else:
-                    rec['age'] = str(raw_age)
+                rec['age'] = str(raw_age)
         elif raw_age is not None:
             rec['age'] = str(raw_age)
 
@@ -866,7 +990,13 @@ def parse_civil_lines(raw_lines, page_num=1):
 
     # 6. Parse Address & Cross-check with Registration Office
     if addr_line_idx != -1:
-        al = sanitize_house_and_address_line(lines[addr_line_idx])
+        raw_addr = lines[addr_line_idx]
+        # Handle long addresses whose province wraps onto the immediately following line (e.g. 'จ.นครราชสีมา')
+        if addr_line_idx + 1 < len(lines):
+            nxt = lines[addr_line_idx + 1].strip()
+            if (nxt.startswith(('จ.', 'จังหวัด', 'กรุงเทพ')) and 'จ.' not in raw_addr and 'จังหวัด' not in raw_addr and 'กรุงเทพ' not in raw_addr):
+                raw_addr = raw_addr + ' ' + nxt
+        al = sanitize_house_and_address_line(raw_addr)
         rec['address'] = al
         comp = parse_address_components(al)
         rec.update(comp)
@@ -907,31 +1037,56 @@ def parse_civil_lines(raw_lines, page_num=1):
     return rec
 
 
-def _prepare_civil_page_for_ocr(page, dpi=220, lut=None):
+def _select_adaptive_lut(hist, total_pixels):
+    """
+    3-tier histogram-based LUT selector (<0.1ms):
+    - FAINT: ultra-faint toner scans (dark<120 < 0.40%) -> darken faint gray toner (172..232)
+    - WATERMARK: crisp scans with dark diagonal watermark (gray 185..235 >= 0.85%) -> erase watermark (>175)
+    - STANDARD: normal clean scans -> keep crisp black ink while clearing light dust (>200)
+    """
+    dark_ratio = sum(hist[:120]) / max(total_pixels, 1)
+    wm_ratio = sum(hist[185:235]) / max(total_pixels, 1)
+    if dark_ratio < 0.0040:
+        return _LUT_FAINT, 'FAINT'
+    if wm_ratio >= 0.0085:
+        return _LUT_WATERMARK, 'WATERMARK'
+    return _LUT_STANDARD, 'STANDARD'
+
+
+def _prepare_civil_page_for_ocr(page, dpi=220, lut=None, rotate180=False, return_profile=False):
     """
     On the main thread (PyMuPDF thread-safe):
     1. Checks if page has native digital text. If so, returns ('text', native_text).
-    2. Otherwise renders the active body region in grayscale at `dpi=220`.
-    3. Checks if page is blank (dark_pixels < 350 below gray 215). If blank, returns ('blank', None).
-    4. Applies Contrast-Darkening LUT so faint gray toner (172..232) becomes crisp dark text while removing background > 232.
+    2. Otherwise renders the active body region in grayscale at `dpi=220` (supporting 180° upside-down pages).
+    3. Checks if page is blank (ink_pixels < 400 below gray 215). If blank, returns ('blank', None).
+    4. Applies automatic 3-tier Adaptive LUT (or caller-specified `lut`).
     """
     native_text = page.get_text("text").strip()
     if len(native_text) > 30:
-        return 'text', native_text
+        return ('text', native_text, 'TEXT') if return_profile else ('text', native_text)
 
     rect = page.rect
-    clip_rect = fitz.Rect(20, 80, max(rect.width - 15, 200), min(rect.height - 70, 710))
+    if rotate180:
+        clip_rect = fitz.Rect(15, max(rect.height - 710, 70), max(rect.width - 20, 200), max(rect.height - 80, 200))
+    else:
+        clip_rect = fitz.Rect(20, 80, max(rect.width - 15, 200), min(rect.height - 70, 710))
     pix = page.get_pixmap(dpi=dpi, colorspace=fitz.csGRAY, clip=clip_rect)
     img = Image.frombytes("L", [pix.width, pix.height], pix.samples)
+    if rotate180:
+        img = img.rotate(180)
     hist = img.histogram()
     # Count pixels darker than 215 so faint-toner scans are NEVER mistaken for blank pages
     ink_pixels = sum(hist[:215])
     if ink_pixels < 400:
-        return 'blank', None
+        return ('blank', None, 'BLANK') if return_profile else ('blank', None)
 
-    active_lut = lut if lut is not None else _LUT_PRIMARY
+    if lut is not None:
+        active_lut, profile = lut, 'CUSTOM'
+    else:
+        active_lut, profile = _select_adaptive_lut(hist, pix.width * pix.height)
+
     img_clean = img.point(active_lut)
-    return 'image', img_clean
+    return ('image', img_clean, profile) if return_profile else ('image', img_clean)
 
 
 def _ocr_pil_image_tha(img_clean):
@@ -944,8 +1099,136 @@ def _ocr_pil_image_tha(img_clean):
     return txt
 
 
+def _ocr_cid_hid_strip(page, rotate180=False):
+    """
+    Targeted high-resolution numeric OCR on the CID/HID top band (y=170..285)
+    when CID or HID is missing or fails the official Thai Mod-11 checksum.
+    """
+    rect = page.rect
+    if rotate180:
+        clip_rect = fitz.Rect(20, max(rect.height - 285, 50), max(rect.width - 15, 200), max(rect.height - 170, 120))
+    else:
+        clip_rect = fitz.Rect(20, 170, max(rect.width - 15, 200), min(285, rect.height - 50))
+    pix = page.get_pixmap(dpi=280, colorspace=fitz.csGRAY, clip=clip_rect)
+    img = Image.frombytes("L", [pix.width, pix.height], pix.samples)
+    if rotate180:
+        img = img.rotate(180)
+
+    best_cid = ''
+    best_hid = ''
+    for try_lut in (_LUT_WATERMARK_STRICT, _LUT_STANDARD, _LUT_FAINT):
+        img_c = img.point(try_lut)
+        txt = pytesseract.image_to_string(
+            img_c,
+            lang='eng',
+            config=f'--tessdata-dir {TESSDATA_DIR} --psm 6 -c tessedit_char_whitelist=0123456789-'
+        )
+        c = extract_cid_from_str(txt)
+        h = extract_hid_from_str(txt)
+        if c and (is_valid_thai_cid(c) or not best_cid):
+            if not is_valid_thai_cid(best_cid):
+                best_cid = c
+        if h and (is_valid_thai_hid(h) or not best_hid):
+            if not is_valid_thai_hid(best_hid):
+                best_hid = h
+        if is_valid_thai_cid(best_cid) and is_valid_thai_hid(best_hid):
+            break
+    return best_cid, best_hid
+
+
+def _merge_civil_records(base, alt):
+    """Merges recovery record `alt` into `base`, preferring Mod-11 checksum-valid CID/HID."""
+    if base is None:
+        return alt
+    if not alt:
+        return base
+
+    # Prefer checksum-valid CID
+    if alt.get('cid'):
+        if not base.get('cid') or (not is_valid_thai_cid(base.get('cid')) and is_valid_thai_cid(alt.get('cid'))):
+            base['cid'] = alt['cid']
+    # Prefer checksum-valid HID
+    if alt.get('hid'):
+        if not base.get('hid') or (not is_valid_thai_hid(base.get('hid')) and is_valid_thai_hid(alt.get('hid'))):
+            base['hid'] = alt['hid']
+    # Prefer checksum-valid parent CIDs
+    for pk in ('mother_cid', 'father_cid'):
+        av = alt.get(pk)
+        bv = base.get(pk)
+        if av and av != '-':
+            if not bv or bv == '-' or (not is_valid_thai_cid(bv) and is_valid_thai_cid(av)):
+                base[pk] = av
+
+    # Fill any other empty or '-' fields
+    for k, v in alt.items():
+        if k in ('no', 'cid', 'hid', 'mother_cid', 'father_cid'):
+            continue
+        if (not base.get(k) or base.get(k) == '-') and v and v != '-':
+            base[k] = v
+    return base
+
+
+def _needs_recovery(rec):
+    if rec is None:
+        return True
+    if not is_valid_thai_cid(rec.get('cid')):
+        return True
+    if not is_valid_thai_hid(rec.get('hid')):
+        return True
+    if not rec.get('full_name') or not rec.get('dob') or not rec.get('address') or not rec.get('mother_name') or not rec.get('father_name'):
+        return True
+    return False
+
+
+def _recover_civil_page(page, page_num, rec, primary_profile='STANDARD'):
+    """
+    Smart recovery pipeline for a non-blank page:
+    1. Auto-detects & rotates 180° upside-down scans when primary pass got no valid record.
+    2. Re-OCRs at 250 DPI with a complementary LUT if key fields are missing or CID/HID checksum fails.
+    3. Runs targeted 280 DPI numeric strip OCR if CID or HID is still missing/invalid.
+    """
+    rotated = False
+    # Step 1: Upside-down 180° auto-detection
+    if rec is None or (not rec.get('cid') and not rec.get('full_name') and not rec.get('address')):
+        mode_r, img_r, prof_r = _prepare_civil_page_for_ocr(page, dpi=220, lut=None, rotate180=True, return_profile=True)
+        if mode_r == 'image':
+            txt_r = _ocr_pil_image_tha(img_r)
+            rec_r = parse_civil_lines(txt_r.splitlines(), page_num=page_num)
+            if rec_r and (rec_r.get('cid') or rec_r.get('full_name') or rec_r.get('address')):
+                rec = rec_r
+                rotated = True
+                primary_profile = prof_r
+
+    # Step 2: Alternate-LUT recovery at 250 DPI if still incomplete or checksum invalid
+    if _needs_recovery(rec):
+        if primary_profile == 'WATERMARK':
+            rec_lut = _LUT_WATERMARK_STRICT
+        elif primary_profile == 'STANDARD':
+            rec_lut = _LUT_WATERMARK
+        else:
+            rec_lut = _LUT_RECOVERY
+        mode2, payload2 = _prepare_civil_page_for_ocr(page, dpi=250, lut=rec_lut, rotate180=rotated)
+        if mode2 == 'image':
+            txt2 = _ocr_pil_image_tha(payload2)
+            rec2 = parse_civil_lines(txt2.splitlines(), page_num=page_num)
+            rec = _merge_civil_records(rec, rec2)
+
+    # Step 3: Targeted high-res numeric strip for missing/checksum-invalid CID or HID
+    if rec is not None and (not is_valid_thai_cid(rec.get('cid')) or not is_valid_thai_hid(rec.get('hid'))):
+        try:
+            scid, shid = _ocr_cid_hid_strip(page, rotate180=rotated)
+            if scid and (not rec.get('cid') or (not is_valid_thai_cid(rec.get('cid')) and is_valid_thai_cid(scid))):
+                rec['cid'] = scid
+            if shid and (not rec.get('hid') or (not is_valid_thai_hid(rec.get('hid')) and is_valid_thai_hid(shid))):
+                rec['hid'] = shid
+        except Exception:
+            pass
+
+    return rec
+
+
 def extract_page_data(page, page_num):
-    mode, payload = _prepare_civil_page_for_ocr(page, dpi=220, lut=_LUT_PRIMARY)
+    mode, payload, profile = _prepare_civil_page_for_ocr(page, dpi=220, lut=None, return_profile=True)
     if mode == 'blank':
         return None
     if mode == 'text':
@@ -955,18 +1238,8 @@ def extract_page_data(page, page_num):
     txt = _ocr_pil_image_tha(payload)
     rec = parse_civil_lines(txt.splitlines(), page_num=page_num)
 
-    # Automatic high-sensitivity recovery pass if any key field is missing on a faint scan
-    if rec is None or not rec.get('cid') or not rec.get('dob') or not rec.get('address') or not rec.get('mother_name'):
-        mode2, payload2 = _prepare_civil_page_for_ocr(page, dpi=250, lut=_LUT_RECOVERY)
-        if mode2 == 'image':
-            txt2 = _ocr_pil_image_tha(payload2)
-            rec2 = parse_civil_lines(txt2.splitlines(), page_num=page_num)
-            if rec is None:
-                rec = rec2
-            elif rec2:
-                for k, v in rec2.items():
-                    if (not rec.get(k) or rec.get(k) == '-') and v and v != '-':
-                        rec[k] = v
+    if _needs_recovery(rec):
+        rec = _recover_civil_page(page, page_num, rec, primary_profile=profile)
     return rec
 
 
@@ -1182,7 +1455,7 @@ def extract_pdf_data(pdf_path, progress_callback=None, doc_type='uncertified', a
                 batch_tasks = []
                 for idx in range(b_start, b_end):
                     page = doc[idx]
-                    mode, payload = _prepare_civil_page_for_ocr(page, dpi=220, lut=_LUT_PRIMARY)
+                    mode, payload = _prepare_civil_page_for_ocr(page, dpi=220, lut=None)
                     if mode == 'blank':
                         page_results[idx] = None
                         done_count += 1
@@ -1223,7 +1496,7 @@ def extract_pdf_data(pdf_path, progress_callback=None, doc_type='uncertified', a
         return _harmonize_batch_records(records)
 
     # Local high-speed, memory-bounded mini-batch parallel extraction
-    # Processes only `batch_size` pages in memory at a time (< 15 MB RAM even on 700-page PDFs!)
+    # Processes only `batch_size` pages in memory at a time (< 15 MB RAM even on 950+ page PDFs!)
     page_results = [None] * page_count
     done_count = 0
     workers = max(1, min(OCR_WORKERS, page_count))
@@ -1240,10 +1513,13 @@ def extract_pdf_data(pdf_path, progress_callback=None, doc_type='uncertified', a
         for batch_start in range(0, page_count, batch_size):
             batch_end = min(page_count, batch_start + batch_size)
             ocr_batch = []
+            batch_profiles = {}
+            batch_is_image = set()
 
             for idx in range(batch_start, batch_end):
                 page = doc[idx]
-                mode, payload = _prepare_civil_page_for_ocr(page, dpi=220, lut=_LUT_PRIMARY)
+                mode, payload, profile = _prepare_civil_page_for_ocr(page, dpi=220, lut=None, return_profile=True)
+                batch_profiles[idx] = profile
                 if mode == 'blank':
                     page_results[idx] = None
                     done_count += 1
@@ -1255,6 +1531,7 @@ def extract_pdf_data(pdf_path, progress_callback=None, doc_type='uncertified', a
                     if progress_callback:
                         progress_callback(done_count, page_count)
                 else:
+                    batch_is_image.add(idx)
                     ocr_batch.append((idx, idx + 1, payload))
 
             if ocr_batch:
@@ -1274,21 +1551,18 @@ def extract_pdf_data(pdf_path, progress_callback=None, doc_type='uncertified', a
                         if progress_callback:
                             progress_callback(done_count, page_count)
 
-            # Immediate recovery pass for any page in this mini-batch missing key fields
+            # Immediate smart recovery pass for any non-blank image page with missing fields,
+            # invalid Mod-11 CID/HID checksum, or upside-down 180° scan
             for idx in range(batch_start, batch_end):
+                if idx not in batch_is_image:
+                    continue
                 rec = page_results[idx]
-                if rec is not None and (not rec.get('cid') or not rec.get('dob') or not rec.get('address') or not rec.get('mother_name')):
+                if _needs_recovery(rec):
                     try:
                         page = doc[idx]
-                        mode2, payload2 = _prepare_civil_page_for_ocr(page, dpi=240, lut=_LUT_RECOVERY)
-                        if mode2 == 'image':
-                            txt2 = _ocr_pil_image_tha(payload2)
-                            rec2 = parse_civil_lines(txt2.splitlines(), page_num=idx + 1)
-                            if rec2:
-                                for k, v in rec2.items():
-                                    if (not rec.get(k) or rec.get(k) == '-') and v and v != '-':
-                                        rec[k] = v
-                            del payload2
+                        page_results[idx] = _recover_civil_page(
+                            page, idx + 1, rec, primary_profile=batch_profiles.get(idx, 'STANDARD')
+                        )
                     except Exception:
                         pass
 
