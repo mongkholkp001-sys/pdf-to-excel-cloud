@@ -12,12 +12,17 @@ from flask import (
     session, flash, jsonify, send_from_directory, abort
 )
 from werkzeug.utils import secure_filename
+from werkzeug.wrappers import Request as WerkzeugRequest
 
 import database
 import extractor
 import land_extractor
 import excel_exporter
 import hardware_id
+
+# Allow large multi-file uploads (e.g. 1,675+ Land PDFs in one request without HTTP 413)
+WerkzeugRequest.max_form_parts = 20000
+WerkzeugRequest.max_content_length = 2 * 1024 * 1024 * 1024
 
 app = Flask(__name__)
 app.secret_key = os.environ.get('SECRET_KEY') or 'dev-only-change-me'
@@ -26,7 +31,19 @@ app.config.update(
     SESSION_COOKIE_SAMESITE='Lax',
     SESSION_COOKIE_SECURE=os.environ.get('RENDER', '').lower() == 'true',
     PERMANENT_SESSION_LIFETIME=timedelta(days=7),
+    MAX_CONTENT_LENGTH=2 * 1024 * 1024 * 1024,
+    MAX_FORM_PARTS=20000,
+    MAX_FORM_MEMORY_SIZE=50 * 1024 * 1024,
 )
+
+@app.errorhandler(413)
+def handle_request_entity_too_large(err):
+    if request.path.startswith('/api/'):
+        return jsonify({
+            'success': False,
+            'error': 'จำนวนไฟล์หรือขนาดรวมเกินขีดจำกัดของเซิร์ฟเวอร์ (413) กรุณาลองอัปโหลดใหม่อีกครั้ง'
+        }), 413
+    return 'Request Entity Too Large (413)', 413
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 UPLOAD_FOLDER = os.path.join(BASE_DIR, 'uploads')
@@ -547,18 +564,31 @@ def upload_pdf():
     valid_files = [f for f in files if f and f.filename and f.filename.lower().endswith('.pdf')]
     if not valid_files:
         return jsonify({'success': False, 'error': 'ระบบรองรับเฉพาะไฟล์ .pdf เท่านั้น'}), 400
-        
+
+    # Sort multi-file uploads in natural hierarchical numeric order (e.g. 1.pdf -> 2.pdf -> 2.1.pdf -> 2.2.pdf -> 3.pdf)
+    if len(valid_files) > 1:
+        def _hier_sort_key(file_obj):
+            bn = os.path.splitext(os.path.basename(file_obj.filename or ''))[0].strip()
+            m_num = re.match(r'^(\d+(?:\.\d+)*)\b(.*)$', bn)
+            if m_num:
+                nums = tuple(int(p) for p in m_num.group(1).split('.'))
+                return (0, nums, len(nums), m_num.group(2).strip().lower())
+            return (1, (), 0, bn.lower())
+        valid_files.sort(key=_hier_sort_key)
+
     orig_name = valid_files[0].filename if len(valid_files) == 1 else f"{valid_files[0].filename} (+รวม {len(valid_files)} ไฟล์)"
     type_label = "Land" if doc_type == 'land' else ("Certified" if doc_type == 'certified' else "Standard")
     unique_prefix = datetime.now().strftime('%Y%m%d_%H%M%S_') + uuid.uuid4().hex[:6]
 
     saved_pdf_paths = []
+    orig_names_map = {}
     for idx, f in enumerate(valid_files):
         clean_orig = secure_filename(f.filename) or f'document_{idx+1}.pdf'
         s_name = f"{unique_prefix}_{idx+1}_{clean_orig}" if len(valid_files) > 1 else f"{unique_prefix}_{clean_orig}"
         p_path = os.path.join(UPLOAD_FOLDER, s_name)
         f.save(p_path)
         saved_pdf_paths.append(p_path)
+        orig_names_map[p_path] = f.filename
 
     stored_pdf_name = os.path.basename(saved_pdf_paths[0])
     if doc_type in ['uncertified', 'certified'] and user_can_land(user) and land_extractor.is_land_pdf(saved_pdf_paths):
@@ -568,7 +598,7 @@ def upload_pdf():
     if job_id:
         _set_job_progress(job_id, {
             'progress': 14,
-            'message': 'บันทึกไฟล์เรียบร้อยแล้ว กำลังเริ่มการสกัดข้อมูล...',
+            'message': f'บันทึกไฟล์ครบ {len(saved_pdf_paths)} ไฟล์เรียบร้อยแล้ว กำลังเริ่มการสกัดข้อมูล...',
             'done': False
         })
         
@@ -597,7 +627,7 @@ def upload_pdf():
 
             if doc_type == 'land':
                 discrepancy_report, pages_meta = land_extractor.merge_and_sort_land_pdfs(
-                    saved_pdf_paths, merged_pdf_path, progress_callback=on_progress, return_pages_meta=True
+                    saved_pdf_paths, merged_pdf_path, progress_callback=on_progress, return_pages_meta=True, orig_names_map=orig_names_map
                 )
                 merged_pdf_url = download_merged_url
 

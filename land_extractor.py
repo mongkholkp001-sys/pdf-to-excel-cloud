@@ -1226,14 +1226,23 @@ def _classify_pdf_pages_fast(pdf_paths, progress_callback=None, open_docs=None, 
         pdf_paths = [pdf_paths]
 
     local_docs = {}
-    docs_map = open_docs if open_docs is not None else local_docs
+    # Keep handles open only for small batches (<= 100 files); for large batches (e.g. 1,675 files)
+    # stream open/close one PDF at a time so we NEVER hit Windows' 512 open-file-handle limit!
+    keep_open = (len(pdf_paths) <= 100)
+    docs_map = open_docs if (open_docs is not None and keep_open) else local_docs
 
     try:
         total_pages_all = 0
-        for path in pdf_paths:
-            if path not in docs_map:
-                docs_map[path] = fitz.open(path)
-            total_pages_all += len(docs_map[path])
+        if keep_open:
+            for path in pdf_paths:
+                if path not in docs_map:
+                    docs_map[path] = fitz.open(path)
+                total_pages_all += len(docs_map[path])
+        else:
+            for path in pdf_paths:
+                d_cnt = fitz.open(path)
+                total_pages_all += len(d_cnt)
+                d_cnt.close()
 
         all_pages_meta = [None] * total_pages_all
         ocr_queue = []  # list of (global_idx, path, fname, pno, img_bytes)
@@ -1280,29 +1289,18 @@ def _classify_pdf_pages_fast(pdf_paths, progress_callback=None, open_docs=None, 
         pool = ThreadPoolExecutor(max_workers=OCR_WORKERS) if OCR_WORKERS > 1 else None
         try:
             for path in pdf_paths:
-                doc = docs_map[path]
+                doc = docs_map[path] if keep_open else fitz.open(path)
                 fname = (orig_names_map.get(path) if orig_names_map else None) or os.path.basename(path)
-                for pno in range(len(doc)):
-                    page = doc[pno]
-                    words = page.get_text("words")
-                    meaningful_words = [w for w in words if re.sub(r'[\.\-_\s]+', '', w[4])]
+                try:
+                    for pno in range(len(doc)):
+                        page = doc[pno]
+                        words = page.get_text("words")
+                        meaningful_words = [w for w in words if re.sub(r'[\.\-_\s]+', '', w[4])]
 
-                    if meaningful_words:
-                        # Single-pass digital classification using already-extracted words (no double get_text!)
-                        pre_lines = _words_to_lines(words)
-                        p_info = classify_land_page(None, pre_lines=pre_lines)
-                        p_info['file_path'] = path
-                        p_info['file_name'] = fname
-                        p_info['page_idx'] = pno
-                        p_info['page_no'] = pno + 1
-                        all_pages_meta[global_idx] = p_info
-                        processed_pages += 1
-                        if progress_callback:
-                            progress_callback(processed_pages, total_pages_all)
-                    else:
-                        imgs = page.get_images(full=True)
-                        if not imgs:
-                            p_info = classify_land_page(None, pre_lines=([], ""))
+                        if meaningful_words:
+                            # Single-pass digital classification using already-extracted words (no double get_text!)
+                            pre_lines = _words_to_lines(words)
+                            p_info = classify_land_page(None, pre_lines=pre_lines)
                             p_info['file_path'] = path
                             p_info['file_name'] = fname
                             p_info['page_idx'] = pno
@@ -1312,22 +1310,37 @@ def _classify_pdf_pages_fast(pdf_paths, progress_callback=None, open_docs=None, 
                             if progress_callback:
                                 progress_callback(processed_pages, total_pages_all)
                         else:
-                            img_bytes = None
-                            if len(imgs) == 1:
-                                try:
-                                    base_img = doc.extract_image(imgs[0][0])
-                                    if base_img and base_img.get("width", 0) >= 600:
-                                        img_bytes = base_img["image"]
-                                except Exception:
-                                    img_bytes = None
-                            if img_bytes is None:
-                                pix = page.get_pixmap(dpi=180)
-                                img_bytes = pix.tobytes("png")
-                            ocr_queue.append((global_idx, path, fname, pno, img_bytes))
-                            if len(ocr_queue) >= ocr_batch_limit:
-                                _flush_ocr_batch(pool)
+                            imgs = page.get_images(full=True)
+                            if not imgs:
+                                p_info = classify_land_page(None, pre_lines=([], ""))
+                                p_info['file_path'] = path
+                                p_info['file_name'] = fname
+                                p_info['page_idx'] = pno
+                                p_info['page_no'] = pno + 1
+                                all_pages_meta[global_idx] = p_info
+                                processed_pages += 1
+                                if progress_callback:
+                                    progress_callback(processed_pages, total_pages_all)
+                            else:
+                                img_bytes = None
+                                if len(imgs) == 1:
+                                    try:
+                                        base_img = doc.extract_image(imgs[0][0])
+                                        if base_img and base_img.get("width", 0) >= 600:
+                                            img_bytes = base_img["image"]
+                                    except Exception:
+                                        img_bytes = None
+                                if img_bytes is None:
+                                    pix = page.get_pixmap(dpi=180)
+                                    img_bytes = pix.tobytes("png")
+                                ocr_queue.append((global_idx, path, fname, pno, img_bytes))
+                                if len(ocr_queue) >= ocr_batch_limit:
+                                    _flush_ocr_batch(pool)
 
-                    global_idx += 1
+                        global_idx += 1
+                finally:
+                    if not keep_open:
+                        doc.close()
 
             _flush_ocr_batch(pool)
         finally:
@@ -1866,8 +1879,14 @@ def merge_and_sort_land_pdfs(pdf_paths, output_pdf_path, sort_strategy='smart_de
             ):
                 idx_w += 1
                 end_p += 1
-            src_doc = open_docs[cur_path]
-            out_doc.insert_pdf(src_doc, from_page=start_p, to_page=end_p)
+            if cur_path in open_docs:
+                out_doc.insert_pdf(open_docs[cur_path], from_page=start_p, to_page=end_p)
+            else:
+                tmp_src = fitz.open(cur_path)
+                try:
+                    out_doc.insert_pdf(tmp_src, from_page=start_p, to_page=end_p)
+                finally:
+                    tmp_src.close()
             idx_w += 1
 
         os.makedirs(os.path.dirname(os.path.abspath(output_pdf_path)), exist_ok=True)
