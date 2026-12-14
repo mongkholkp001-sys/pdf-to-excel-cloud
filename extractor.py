@@ -452,9 +452,44 @@ def clean_thai_text(text):
     text = re.sub(r'\bอม\.', 'อ.', text)
     text = re.sub(r'\bอย\.', 'อ.', text)
     text = re.sub(r'\bหมู\s+(\d)', r'หมู่ \1', text)
-    # normalize duplicate vowels/tone marks (e.g. ์์ -> ์)
+    # normalize duplicate/stacked vowels & tone marks and impossible Thai OCR stutters
     text = re.sub(r'([่้๊๋์ิีึืุู])\1+', r'\1', text)
+    text = re.sub(r'[ุู]{2,}', 'ุ', text)
+    text = re.sub(r'[ิี]{2,}', 'ี', text)
+    text = text.replace('ชซ', 'ช').replace('ซช', 'ช')
+    text = text.replace('ไพฑู่รย์', 'ไพฑูรย์')
     return text.strip()
+
+
+def _sanitize_thai_person_token(tok):
+    """Cleans impossible Thai OCR artifacts on a personal name / surname / parent token."""
+    if not tok:
+        return ''
+    s = tok.strip().strip('.')
+    # Thai words can NEVER begin with a combining vowel or tone mark (e.g. 'ุนนนน' -> 'นนนน', 'ุผกาวด' -> 'ผกาวด')
+    s = re.sub(r'^[\u0e31\u0e34-\u0e3a\u0e47-\u0e4e]+', '', s)
+    s = re.sub(r'[ุู]{2,}', 'ุ', s)
+    s = re.sub(r'[ิี]{2,}', 'ี', s)
+    s = s.replace('ชซ', 'ช').replace('ซช', 'ช')
+    # Common dropped Karan (์) at end of Thai names/surnames
+    for bad_end, good_end in [('ศักดิ', 'ศักดิ์'), ('สวัสดิ', 'สวัสดิ์'), ('อินทร', 'อินทร์'), ('ลักษณ', 'ลักษณ์'), ('รัตน', 'รัตน์')]:
+        if s.endswith(bad_end) and len(s) >= len(bad_end):
+            s = s[:-len(bad_end)] + good_end
+            break
+    return s
+
+
+def _has_vowelless_thai_garble(text):
+    """Returns True if a Thai name/parent contains a 6+ consonant word with ZERO written vowels (e.g. วนสนนท, รตนพงค, ศรเครอ), excluding valid Thai inherent-vowel words like สมมงคล/พงศกร."""
+    if not text:
+        return False
+    valid_inherent_roots = ('มงคล', 'พงศกร', 'นพดล', 'ทศพล', 'ธนพล', 'วรพล', 'สมพล', 'สมพร', 'สมทรง', 'สมควร', 'สมพง', 'ธนกร', 'กมล', 'พหล', 'พรหม', 'บวร')
+    for tok in re.split(r'[\s\.]+', str(text)):
+        thai_only = re.sub(r'[^ก-๙]', '', tok)
+        if len(thai_only) >= 6 and not re.search(r'[ะัาำิีึืุูเแโใไ]', thai_only):
+            if not any(rt in thai_only for rt in valid_inherent_roots):
+                return True
+    return False
 
 
 def clean_parent_name(name_str):
@@ -748,8 +783,8 @@ def parse_single_parent_line(line):
                 break
 
     work = line.strip()
-    # 0. Strip Certified-form field labels ('มารดาชื่อ', 'บิดาชื่อ', 'บิดาชซื่อ', 'มารดาช้อ', 'ซีือ', 'สัญชาติ', 'เลขประจำตัวประชาชน')
-    work = re.sub(r'^(?:มารดา|มารคา|บิดา|บดา|บิตา)[\s\.]*(?:[ชซ]*(?:ชื่อ|ชือ|ซื่อ|ซื้อ|ชื้อ|ช้อ|ซ้อ|ซีือ|ซีอ|ซอ|ชอ))?[\s:\.]*', '', work)
+    # 0. Strip Certified-form field labels ('มารดาชื่อ', 'บิดาชื่อ', 'ปดาซอ', 'บิดาชซื่อ', 'มารดาช้อ', 'ซีือ', 'สัญชาติ', 'เลขประจำตัวประชาชน')
+    work = re.sub(r'^(?:มารดา|มารคา|บิดา|บดา|บิตา|ปิดา|ปดา|ปิตา)[\s\.]*(?:[ชซ]*(?:ชื่อ|ชือ|ซื่อ|ซื้อ|ชื้อ|ช้อ|ซ้อ|ซีือ|ซีอ|ซอ|ชอ))?[\s:\.]*', '', work)
     work = re.sub(r'^[ชซ]+(?:ชื่อ|ชือ|ซื่อ|ซื้อ|ชื้อ|ช้อ|ซ้อ|ซีือ|ซีอ|ซอ|ชอ)[\s:\.]*', '', work)
     work = re.sub(r'(?:เลขประจำตัวประชาชน|สัญชาติ|สัญซาติ|สญชาต)', ' ', work)
     # Restore common dot-dropped police/military rank prefixes (e.g. 'สตท.ผดุง' -> 'ส.ต.ท.ผดุง')
@@ -788,6 +823,7 @@ def parse_single_parent_line(line):
     if ' ' in name:
         parts = name.split()
         name = parts[0]
+    name = _sanitize_thai_person_token(name)
     if rank_prefix and name:
         name = f"{rank_prefix}{name}"
 
@@ -1000,10 +1036,10 @@ def parse_civil_lines(raw_lines, page_num=1):
                 rest = name_part[len(matched_t):].strip()
                 parts = rest.split()
                 if len(parts) >= 2:
-                    rec['fname'] = parts[0].strip('.')
-                    rec['lname'] = _clean_lname_tokens(parts[1:])
+                    rec['fname'] = _sanitize_thai_person_token(parts[0])
+                    rec['lname'] = _sanitize_thai_person_token(_clean_lname_tokens(parts[1:]))
                 elif len(parts) == 1:
-                    rec['fname'] = parts[0].strip('.')
+                    rec['fname'] = _sanitize_thai_person_token(parts[0])
                 is_space_title = (
                     ('.' in matched_t or matched_t.endswith('หญิง') or matched_t.startswith(('นายหมวด', 'นายกอง', 'นายหมู่', 'จ่าสิบ', 'สิบ', 'ร้อย', 'พัน')))
                     and not matched_t.startswith(('น.ส.', 'ด.ช.', 'ด.ญ.', 'ม.ร.ว.', 'ม.ล.', 'เด็กหญิง'))
@@ -1013,11 +1049,11 @@ def parse_civil_lines(raw_lines, page_num=1):
             else:
                 parts = name_part.split()
                 if len(parts) >= 2:
-                    rec['fname'] = parts[0].strip('.')
-                    rec['lname'] = _clean_lname_tokens(parts[1:])
+                    rec['fname'] = _sanitize_thai_person_token(parts[0])
+                    rec['lname'] = _sanitize_thai_person_token(_clean_lname_tokens(parts[1:]))
                     rec['full_name'] = f"{rec['fname']} {rec['lname']}".strip()
                 elif len(parts) == 1:
-                    rec['fname'] = parts[0].strip('.')
+                    rec['fname'] = _sanitize_thai_person_token(parts[0])
                     rec['full_name'] = rec['fname']
             if rec['full_name']:
                 break
@@ -1105,21 +1141,35 @@ def parse_civil_lines(raw_lines, page_num=1):
     # 5. Parse Mother and Father strictly between status_line_idx and addr_line_idx
     if status_line_idx != -1 and addr_line_idx != -1 and addr_line_idx > status_line_idx + 1:
         mother_explicit = None
+        mother_idx = -1
         father_explicit = None
+        father_idx = -1
         parent_candidates = []
         for idx in range(status_line_idx + 1, addr_line_idx):
             pl = lines[idx]
             if re.match(r'^(?:มารดา|มารคา)', pl):
                 mother_explicit = pl
+                mother_idx = idx
                 continue
-            if re.match(r'^(?:บิดา|บดา|บิตา)', pl):
+            if re.match(r'^(?:บิดา|บดา|บิตา|ปิดา|ปดา|ปิตา)', pl):
                 father_explicit = pl
+                father_idx = idx
                 continue
             has_cid = bool(extract_cid_from_str(pl))
             has_nat = any(k in pl for k in ['ไทย', 'จีน', 'ม้ง', 'มัง', 'พม่า', 'ลาว', 'กัมพูชา', 'เวียดนาม', 'ไร้สัญชาติ'])
             has_dash = bool(re.search(r'[ก-ฮ]{2,}\s+[-=]', pl))
             if has_cid or has_nat or has_dash:
-                parent_candidates.append(pl)
+                parent_candidates.append((idx, pl))
+
+        # Fallback: if one parent matched explicitly by label and the other label was OCR-garbled, pick the remaining candidate in position
+        if mother_explicit and not father_explicit:
+            after_m = [pl for (ci, pl) in parent_candidates if ci > mother_idx]
+            if after_m:
+                father_explicit = after_m[0]
+        elif father_explicit and not mother_explicit:
+            before_f = [pl for (ci, pl) in parent_candidates if ci < father_idx]
+            if before_f:
+                mother_explicit = before_f[0]
 
         if mother_explicit or father_explicit:
             if mother_explicit:
@@ -1134,12 +1184,12 @@ def parse_civil_lines(raw_lines, page_num=1):
                 rec['father_nat'] = f_nat
         else:
             if len(parent_candidates) >= 1:
-                m_n, m_c, m_nat = parse_single_parent_line(parent_candidates[0])
+                m_n, m_c, m_nat = parse_single_parent_line(parent_candidates[0][1])
                 rec['mother_name'] = m_n
                 rec['mother_cid'] = m_c
                 rec['mother_nat'] = m_nat
             if len(parent_candidates) >= 2:
-                f_n, f_c, f_nat = parse_single_parent_line(parent_candidates[1])
+                f_n, f_c, f_nat = parse_single_parent_line(parent_candidates[1][1])
                 rec['father_name'] = f_n
                 rec['father_cid'] = f_c
                 rec['father_nat'] = f_nat
@@ -1213,19 +1263,20 @@ def _select_adaptive_lut(hist, total_pixels):
     """
     3-tier histogram-based LUT selector (<0.1ms):
     - FAINT: ultra-faint toner scans (dark<120 < 0.40%) -> darken faint gray toner (172..232)
-    - WATERMARK: crisp scans with dark diagonal watermark (gray 185..235 >= 0.85%) -> erase watermark (>175)
-    - STANDARD: normal clean scans -> keep crisp black ink while clearing light dust (>200)
+    - WATERMARK: uncertified scans with dark diagonal watermark (gray 185..235 >= 1.35% AND > 1.6x mid-gray 120..185) -> erase watermark (>175)
+    - STANDARD: clean / Certified scans -> keep crisp black ink & thin Thai vowels while clearing light dust (>200)
     """
     dark_ratio = sum(hist[:120]) / max(total_pixels, 1)
+    mid_ratio = sum(hist[120:185]) / max(total_pixels, 1)
     wm_ratio = sum(hist[185:235]) / max(total_pixels, 1)
     if dark_ratio < 0.0040:
         return _LUT_FAINT, 'FAINT'
-    if wm_ratio >= 0.0085:
+    if wm_ratio >= 0.0135 and wm_ratio > mid_ratio * 1.6:
         return _LUT_WATERMARK, 'WATERMARK'
     return _LUT_STANDARD, 'STANDARD'
 
 
-def _prepare_civil_page_for_ocr(page, dpi=260, lut=None, rotate180=False, return_profile=False):
+def _prepare_civil_page_for_ocr(page, dpi=300, lut=None, rotate180=False, return_profile=False):
     """
     On the main thread (PyMuPDF thread-safe):
     1. Checks if page has native digital text. If so, returns ('text', native_text).
@@ -1447,14 +1498,22 @@ def _merge_civil_records(base, alt):
             if not bv or bv == '-' or (not is_valid_thai_cid(bv) and is_valid_thai_cid(av)):
                 base[pk] = av
 
-    # Fill any other empty, '-', or stray-label fields
-    bad_parent_labels = ('ชื่อ', 'ชชื่อ', 'ชซื้อ', 'ชซีอ', 'มารดา', 'บิดา')
+    # Fill any other empty, '-', stray-label, or vowelless-garbled fields
+    bad_parent_labels = ('ชื่อ', 'ชชื่อ', 'ชซื้อ', 'ชซีอ', 'ซีือ', 'มารดา', 'บิดา')
     for k, v in alt.items():
         if k in ('no', 'cid', 'hid', 'mother_cid', 'father_cid'):
             continue
         cur = base.get(k)
-        is_bad_cur = (not cur or cur == '-' or (k in ('mother_name', 'father_name') and cur in bad_parent_labels))
-        is_good_alt = (v and v != '-' and not (k in ('mother_name', 'father_name') and v in bad_parent_labels))
+        is_bad_cur = (
+            not cur or cur == '-'
+            or (k in ('mother_name', 'father_name') and cur in bad_parent_labels)
+            or (k in ('full_name', 'fname', 'lname', 'mother_name', 'father_name') and _has_vowelless_thai_garble(cur))
+        )
+        is_good_alt = (
+            v and v != '-'
+            and not (k in ('mother_name', 'father_name') and v in bad_parent_labels)
+            and not (k in ('full_name', 'fname', 'lname', 'mother_name', 'father_name') and _has_vowelless_thai_garble(v))
+        )
         if is_bad_cur and is_good_alt:
             base[k] = v
     return base
@@ -1473,6 +1532,8 @@ def _needs_recovery(rec):
         return True
     if not rec.get('full_name') or not rec.get('dob') or not rec.get('address') or not rec.get('mother_name') or not rec.get('father_name'):
         return True
+    if _has_vowelless_thai_garble(rec.get('full_name')) or _has_vowelless_thai_garble(rec.get('mother_name')) or _has_vowelless_thai_garble(rec.get('father_name')):
+        return True
     bad_parent_labels = ('ชื่อ', 'ชชื่อ', 'ชซื้อ', 'ชซีอ', 'ซีือ', 'มารดา', 'บิดา')
     if rec.get('mother_name') in bad_parent_labels or rec.get('father_name') in bad_parent_labels:
         return True
@@ -1483,7 +1544,7 @@ def _recover_civil_page(page, page_num, rec, primary_profile='STANDARD'):
     """
     Smart recovery pipeline for a non-blank page:
     1. Auto-detects & rotates 180° upside-down scans when primary pass got no valid record.
-    2. Re-OCRs at 280 DPI with `tha_best` (7.6 MB float32 model) + complementary LUT if core text fields are missing or CID/HID checksum fails.
+    2. Re-OCRs at 300 DPI with `tha_best` (7.6 MB float32 model) + complementary LUT if core text fields are missing, vowel-garbled, or CID/HID checksum fails.
     3. Runs targeted 280 DPI numeric strip OCR if CID or HID is still missing/invalid.
     4. Runs targeted 300 DPI numeric strip OCR if mother_cid or father_cid fails Mod-11 checksum.
     5. Runs targeted 300 DPI `tha+eng` house-number verification if house number has 4+ digits without '/'.
@@ -1491,7 +1552,7 @@ def _recover_civil_page(page, page_num, rec, primary_profile='STANDARD'):
     rotated = False
     # Step 1: Upside-down 180° auto-detection
     if rec is None or (not rec.get('cid') and not rec.get('full_name') and not rec.get('address')):
-        mode_r, img_r, prof_r = _prepare_civil_page_for_ocr(page, dpi=230, lut=None, rotate180=True, return_profile=True)
+        mode_r, img_r, prof_r = _prepare_civil_page_for_ocr(page, dpi=300, lut=None, rotate180=True, return_profile=True)
         if mode_r == 'image':
             txt_r = _ocr_pil_image_tha(img_r, use_best=False)
             rec_r = parse_civil_lines(txt_r.splitlines(), page_num=page_num)
@@ -1500,7 +1561,7 @@ def _recover_civil_page(page, page_num, rec, primary_profile='STANDARD'):
                 rotated = True
                 primary_profile = prof_r
 
-    # Step 2: Full-page `tha_best` recovery at 280 DPI ONLY if core fields/CID/HID are missing or broken
+    # Step 2: Full-page `tha_best` recovery at 300 DPI ONLY if core fields/CID/HID are missing or vowel-garbled
     bad_parent_labels = ('ชื่อ', 'ชชื่อ', 'ชซื้อ', 'ชซีอ', 'ซีือ', 'มารดา', 'บิดา')
     needs_full_reocr = (
         rec is None
@@ -1508,6 +1569,9 @@ def _recover_civil_page(page, page_num, rec, primary_profile='STANDARD'):
         or not is_valid_thai_hid(rec.get('hid'))
         or not rec.get('full_name') or not rec.get('dob') or not rec.get('address')
         or not rec.get('mother_name') or not rec.get('father_name')
+        or _has_vowelless_thai_garble(rec.get('full_name'))
+        or _has_vowelless_thai_garble(rec.get('mother_name'))
+        or _has_vowelless_thai_garble(rec.get('father_name'))
         or rec.get('mother_name') in bad_parent_labels
         or rec.get('father_name') in bad_parent_labels
     )
@@ -1518,7 +1582,7 @@ def _recover_civil_page(page, page_num, rec, primary_profile='STANDARD'):
             rec_lut = _LUT_WATERMARK
         else:
             rec_lut = _LUT_RECOVERY
-        mode2, payload2 = _prepare_civil_page_for_ocr(page, dpi=280, lut=rec_lut, rotate180=rotated)
+        mode2, payload2 = _prepare_civil_page_for_ocr(page, dpi=300, lut=rec_lut, rotate180=rotated)
         if mode2 == 'image':
             txt2 = _ocr_pil_image_tha(payload2, use_best=True)
             rec2 = parse_civil_lines(txt2.splitlines(), page_num=page_num)
@@ -1573,7 +1637,7 @@ def _recover_civil_page(page, page_num, rec, primary_profile='STANDARD'):
 
 
 def extract_page_data(page, page_num):
-    mode, payload, profile = _prepare_civil_page_for_ocr(page, dpi=230, lut=None, return_profile=True)
+    mode, payload, profile = _prepare_civil_page_for_ocr(page, dpi=300, lut=None, return_profile=True)
     if mode == 'blank':
         return None
     if mode == 'text':
@@ -1800,7 +1864,7 @@ def extract_pdf_data(pdf_path, progress_callback=None, doc_type='uncertified', a
                 batch_tasks = []
                 for idx in range(b_start, b_end):
                     page = doc[idx]
-                    mode, payload = _prepare_civil_page_for_ocr(page, dpi=230, lut=None)
+                    mode, payload = _prepare_civil_page_for_ocr(page, dpi=300, lut=None)
                     if mode == 'blank':
                         page_results[idx] = None
                         done_count += 1
@@ -1863,7 +1927,7 @@ def extract_pdf_data(pdf_path, progress_callback=None, doc_type='uncertified', a
 
             for idx in range(batch_start, batch_end):
                 page = doc[idx]
-                mode, payload, profile = _prepare_civil_page_for_ocr(page, dpi=230, lut=None, return_profile=True)
+                mode, payload, profile = _prepare_civil_page_for_ocr(page, dpi=300, lut=None, return_profile=True)
                 batch_profiles[idx] = profile
                 if mode == 'blank':
                     page_results[idx] = None

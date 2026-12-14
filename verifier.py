@@ -40,6 +40,25 @@ def _norm_name_for_match(name):
     return s
 
 
+def _exact_thai_name_cmp(name):
+    """Normalizes only whitespace/title spacing while PRESERVING every Thai vowel and tone mark for strict comparison."""
+    if not name:
+        return ''
+    s = str(name).strip()
+    s = s.replace('\u0e4d\u0e32', '\u0e33').replace('ํา', 'ำ')
+    s = re.sub(r'\s+', '', s)
+    return s
+
+
+def _has_leading_combining_mark(text):
+    if not text:
+        return False
+    for tok in re.split(r'[\s\.]+', str(text)):
+        if tok and re.match(r'^[\u0e31\u0e34-\u0e3a\u0e47-\u0e4e]', tok):
+            return True
+    return False
+
+
 def _name_similarity(a, b):
     na = _norm_name_for_match(a)
     nb = _norm_name_for_match(b)
@@ -452,14 +471,18 @@ def verify_excel_against_pdf(pdf_paths, excel_path, doc_type='auto', orig_names_
             elif pdf_hid and _digits_only(hid) != _digits_only(pdf_hid) and extractor.is_valid_thai_hid(pdf_hid):
                 _add_issue('error', seq, erow, pdf_pg_lbl, cid, name, 'รหัสประจำบ้าน', hid, pdf_hid, 'รหัสประจำบ้านใน Excel ไม่ตรงกับที่อ่านได้จาก PDF')
 
-            # 4. Check Name
+            # 4. Check Name (STRICT exact-character comparison preserving every Thai vowel & tone mark!)
             pdf_name = matched_pdf.get('full_name', '') if matched_pdf else ''
             if not name:
                 _add_issue('error', seq, erow, pdf_pg_lbl, cid, name, 'ชื่อ-นามสกุล', name, pdf_name, 'ไม่มีชื่อ-นามสกุล')
             elif any(tok in name.split() for tok in ('ชื่อ', 'ซื้อ', 'เพศ')):
                 _add_issue('error', seq, erow, pdf_pg_lbl, cid, name, 'ชื่อ-นามสกุล', name, pdf_name, 'ชื่อ-นามสกุลมีคำหัวข้อแบบฟอร์ม (ชื่อ/เพศ) ติดค้างอยู่')
-            elif pdf_name and _name_similarity(name, pdf_name) < 0.85:
-                _add_issue('warning', seq, erow, pdf_pg_lbl, cid, name, 'ชื่อ-นามสกุล', name, pdf_name, 'ชื่อ-นามสกุลใน Excel แตกต่างจากที่อ่านได้จาก PDF กรุณาตรวจสอบตัวสะกด')
+            elif extractor._has_vowelless_thai_garble(name) or _has_leading_combining_mark(name):
+                _add_issue('error', seq, erow, pdf_pg_lbl, cid, name, 'ชื่อ-นามสกุล', name, pdf_name, 'ชื่อ-นามสกุลมีสระ/วรรณยุกต์หายหรือผิดรูปแบบภาษาไทย กรุณาตรวจสอบกับต้นฉบับ')
+            elif pdf_name and _exact_thai_name_cmp(name) != _exact_thai_name_cmp(pdf_name):
+                sim_n = _name_similarity(name, pdf_name)
+                sev_n = 'error' if sim_n < 0.85 else 'warning'
+                _add_issue(sev_n, seq, erow, pdf_pg_lbl, cid, name, 'ชื่อ-นามสกุล', name, pdf_name, 'ตัวสะกด/สระ/วรรณยุกต์ของชื่อ-นามสกุลใน Excel แตกต่างจากที่อ่านได้จาก PDF (300 DPI)')
 
             # 5. Check DOB & Age
             dob = er['dob']
@@ -469,7 +492,9 @@ def verify_excel_against_pdf(pdf_paths, excel_path, doc_type='auto', orig_names_
             if not dob or dob == '-':
                 _add_issue('error', seq, erow, pdf_pg_lbl, cid, name, 'วันเดือนปีเกิด', dob, pdf_dob, 'วันเดือนปีเกิดว่าง')
             elif pdf_dob and _digits_only(dob) != _digits_only(pdf_dob):
-                _add_issue('warning', seq, erow, pdf_pg_lbl, cid, name, 'วันเดือนปีเกิด', dob, pdf_dob, 'วันเดือนปีเกิดใน Excel ไม่ตรงกับ PDF')
+                _add_issue('error', seq, erow, pdf_pg_lbl, cid, name, 'วันเดือนปีเกิด', dob, pdf_dob, 'วันเดือนปีเกิดใน Excel ไม่ตรงกับ PDF')
+            elif re.fullmatch(r'\d{4}', dob.strip()):
+                _add_issue('warning', seq, erow, pdf_pg_lbl, cid, name, 'วันเดือนปีเกิด', dob, pdf_dob, 'วันเดือนปีเกิดมีเฉพาะปี พ.ศ. (ไม่มีวัน/เดือน) กรุณาตรวจสอบกับเอกสารต้นฉบับ')
             if not age or age == '-':
                 _add_issue('error', seq, erow, pdf_pg_lbl, cid, name, 'อายุ', age, pdf_age, 'อายุว่าง')
             elif age.isdigit():
@@ -483,7 +508,7 @@ def verify_excel_against_pdf(pdf_paths, excel_path, doc_type='auto', orig_names_
                     if abs(int(age) - exp_age) > 3:
                         _add_issue('error', seq, erow, pdf_pg_lbl, cid, name, 'อายุ', age, pdf_age or str(exp_age), f'อายุ ({age}) ไม่สอดคล้องกับปีเกิด พ.ศ. {m_by.group(1)} (ควรอยู่ราว {exp_age-1}-{exp_age} ปี)')
 
-            # 6. Check Mother & Father (name + CID!)
+            # 6. Check Mother & Father (name + CID — STRICT exact-character comparison!)
             for role_lbl, mk, mck in [('มารดา', 'mother_name', 'mother_cid'), ('บิดา', 'father_name', 'father_cid')]:
                 ex_p = er.get(mk, '')
                 ex_pc = er.get(mck, '')
@@ -492,10 +517,14 @@ def verify_excel_against_pdf(pdf_paths, excel_path, doc_type='auto', orig_names_
 
                 if (not ex_p or ex_p == '-') and pdf_p and pdf_p != '-':
                     _add_issue('error', seq, erow, pdf_pg_lbl, cid, name, f'ชื่อ{role_lbl}', ex_p, pdf_p, f'ใน Excel ไม่ได้ใส่ชื่อ{role_lbl} แต่ใน PDF ระบุว่า "{pdf_p}"')
-                elif ex_p and (ex_p in bad_labels or any(ex_p.startswith(lb) for lb in ('มารดาชื่อ', 'บิดาชื่อ', 'ชชื่อ', 'ชซื้อ', 'ชซีอ'))):
+                elif ex_p and (ex_p in bad_labels or any(ex_p.startswith(lb) for lb in ('มารดาชื่อ', 'บิดาชื่อ', 'ชชื่อ', 'ชซื้อ', 'ชซีอ', 'ซีือ'))):
                     _add_issue('error', seq, erow, pdf_pg_lbl, cid, name, f'ชื่อ{role_lbl}', ex_p, pdf_p, f'ชื่อ{role_lbl}มีคำหัวข้อแบบฟอร์มติดค้างอยู่ (ไม่ใช่ชื่อจริง)')
-                elif ex_p and pdf_p and _name_similarity(ex_p, pdf_p) < 0.72:
-                    _add_issue('error', seq, erow, pdf_pg_lbl, cid, name, f'ชื่อ{role_lbl}', ex_p, pdf_p, f'ชื่อ{role_lbl}ใน Excel ("{ex_p}") ไม่ตรงกับใน PDF ("{pdf_p}")')
+                elif ex_p and (extractor._has_vowelless_thai_garble(ex_p) or _has_leading_combining_mark(ex_p)):
+                    _add_issue('error', seq, erow, pdf_pg_lbl, cid, name, f'ชื่อ{role_lbl}', ex_p, pdf_p, f'ชื่อ{role_lbl}มีสระ/วรรณยุกต์หายหรือผิดรูปแบบภาษาไทย')
+                elif ex_p and pdf_p and _exact_thai_name_cmp(ex_p) != _exact_thai_name_cmp(pdf_p):
+                    sim_p = _name_similarity(ex_p, pdf_p)
+                    sev_p = 'error' if sim_p < 0.78 else 'warning'
+                    _add_issue(sev_p, seq, erow, pdf_pg_lbl, cid, name, f'ชื่อ{role_lbl}', ex_p, pdf_p, f'ชื่อ{role_lbl}ใน Excel ("{ex_p}") แตกต่างจากใน PDF ("{pdf_p}")')
 
                 if ex_pc and ex_pc != '-' and not extractor.is_valid_thai_cid(ex_pc):
                     _add_issue('error', seq, erow, pdf_pg_lbl, cid, name, f'เลขบัตร{role_lbl}', ex_pc, pdf_pc, f'เลขบัตรประชาชน{role_lbl}ไม่ผ่าน Checksum Mod-11')
