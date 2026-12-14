@@ -480,15 +480,13 @@ def _sanitize_thai_person_token(tok):
 
 
 def _has_vowelless_thai_garble(text):
-    """Returns True if a Thai name/parent contains a 6+ consonant word with ZERO written vowels (e.g. วนสนนท, รตนพงค, ศรเครอ), excluding valid Thai inherent-vowel words like สมมงคล/พงศกร."""
+    """Returns True ONLY if a Thai name/parent contains a 7+ consonant word with ZERO written vowels (including อ/ว), catching true OCR vowel drops without false positives on valid Thai names like สมมงคล/นกน้อย/ธนภรณ์/สมยงค์/ศอกจบก."""
     if not text:
         return False
-    valid_inherent_roots = ('มงคล', 'พงศกร', 'นพดล', 'ทศพล', 'ธนพล', 'วรพล', 'สมพล', 'สมพร', 'สมทรง', 'สมควร', 'สมพง', 'ธนกร', 'กมล', 'พหล', 'พรหม', 'บวร')
     for tok in re.split(r'[\s\.]+', str(text)):
         thai_only = re.sub(r'[^ก-๙]', '', tok)
-        if len(thai_only) >= 6 and not re.search(r'[ะัาำิีึืุูเแโใไ]', thai_only):
-            if not any(rt in thai_only for rt in valid_inherent_roots):
-                return True
+        if len(thai_only) >= 7 and not re.search(r'[ะัาำิีึืุูเแโใไอยว]', thai_only):
+            return True
     return False
 
 
@@ -783,9 +781,10 @@ def parse_single_parent_line(line):
                 break
 
     work = line.strip()
-    # 0. Strip Certified-form field labels ('มารดาชื่อ', 'บิดาชื่อ', 'ปดาซอ', 'บิดาชซื่อ', 'มารดาช้อ', 'ซีือ', 'สัญชาติ', 'เลขประจำตัวประชาชน')
-    work = re.sub(r'^(?:มารดา|มารคา|บิดา|บดา|บิตา|ปิดา|ปดา|ปิตา)[\s\.]*(?:[ชซ]*(?:ชื่อ|ชือ|ซื่อ|ซื้อ|ชื้อ|ช้อ|ซ้อ|ซีือ|ซีอ|ซอ|ชอ))?[\s:\.]*', '', work)
-    work = re.sub(r'^[ชซ]+(?:ชื่อ|ชือ|ซื่อ|ซื้อ|ชื้อ|ช้อ|ซ้อ|ซีือ|ซีอ|ซอ|ชอ)[\s:\.]*', '', work)
+    # 0. Strip Certified-form field labels ('มารดาชื่อ', 'บิดาชื่อ', 'ปดาซอ', 'ชีอ', 'ชีือ', 'ขีือ', 'ขชื่อ', 'ชชื่อ', 'สัญชาติ', 'เลขประจำตัวประชาชน')
+    work = re.sub(r'^(?:มารดา|มารคา|บิดา|บดา|บิตา|ปิดา|ปดา|ปิตา)[\s\.]*(?:[ชซข]+[ิีึืุู]*[่้๊๋]?[อือ]+)?[\s:\.]*', '', work)
+    work = re.sub(r'^[ชซข]+(?:ชื่อ|ชือ|ชีอ|ชีือ|ซื่อ|ซื้อ|ชื้อ|ช้อ|ซ้อ|ซีือ|ซีอ|ขีือ|ขีอ|ขชื่อ|ซอ|ชอ)[\s:\.]*', '', work)
+    work = re.sub(r'^(?:ชื่อ|ชือ|ชีอ|ชีือ|ซื่อ|ซื้อ|ชื้อ|ช้อ|ซ้อ|ซีือ|ซีอ|ขีือ|ขีอ|ขชื่อ)[\s:\.]*', '', work)
     work = re.sub(r'(?:เลขประจำตัวประชาชน|สัญชาติ|สัญซาติ|สญชาต)', ' ', work)
     # Restore common dot-dropped police/military rank prefixes (e.g. 'สตท.ผดุง' -> 'ส.ต.ท.ผดุง')
     for raw_rk, clean_rk in [
@@ -992,8 +991,8 @@ def parse_civil_lines(raw_lines, page_num=1):
             elif has_male or any(t in l for t in ['นาย', 'เด็กชาย', 'ด.ช.', 'พระ']):
                 rec['gender'] = 'ชาย'
 
-            # Strip Certified-form labels ('ชื่อ ...' at start, 'เพศ หญิง/ชาย สัญชาติ ไทย' at end)
-            name_part = re.sub(r'^(?:ชื่อ|ชือ|ซื่อ|ซื้อ|ชื้อ|ชื่อ-สกุล|ชื่อสกุล)[\s:\.]*', '', l.strip())
+            # Strip Certified-form labels ('ชื่อ ...', 'ชชื่อ ...', 'ขชื่อ ...' at start, 'เพศ หญิง/ชาย สัญชาติ ไทย' at end)
+            name_part = re.sub(r'^[ชซข]*(?:ชื่อ|ชือ|ชีอ|ชีือ|ซื่อ|ซื้อ|ชื้อ|ขีือ|ชื่อ-สกุล|ชื่อสกุล)[\s:\.]*', '', l.strip())
             name_part = re.sub(r'\s+(?:เพศ|พศ)\b(?:\s+.*|$)', '', name_part)
             # Strip trailing gender and nationality tokens so they NEVER leak into lname
             name_part = re.sub(rf'\s+{gender_female_re}(?:\s+.*|$)', '', name_part)
@@ -1499,7 +1498,7 @@ def _merge_civil_records(base, alt):
                 base[pk] = av
 
     # Fill any other empty, '-', stray-label, or vowelless-garbled fields
-    bad_parent_labels = ('ชื่อ', 'ชชื่อ', 'ชซื้อ', 'ชซีอ', 'ซีือ', 'มารดา', 'บิดา')
+    bad_parent_labels = ('ชื่อ', 'ชชื่อ', 'ขชื่อ', 'ชซื้อ', 'ชซีอ', 'ชีอ', 'ชีือ', 'ขีือ', 'ขีอ', 'ซีือ', 'ซีอ', 'มารดา', 'บิดา')
     for k, v in alt.items():
         if k in ('no', 'cid', 'hid', 'mother_cid', 'father_cid'):
             continue
@@ -1534,7 +1533,7 @@ def _needs_recovery(rec):
         return True
     if _has_vowelless_thai_garble(rec.get('full_name')) or _has_vowelless_thai_garble(rec.get('mother_name')) or _has_vowelless_thai_garble(rec.get('father_name')):
         return True
-    bad_parent_labels = ('ชื่อ', 'ชชื่อ', 'ชซื้อ', 'ชซีอ', 'ซีือ', 'มารดา', 'บิดา')
+    bad_parent_labels = ('ชื่อ', 'ชชื่อ', 'ขชื่อ', 'ชซื้อ', 'ชซีอ', 'ชีอ', 'ชีือ', 'ขีือ', 'ขีอ', 'ซีือ', 'ซีอ', 'มารดา', 'บิดา')
     if rec.get('mother_name') in bad_parent_labels or rec.get('father_name') in bad_parent_labels:
         return True
     return False
@@ -1562,7 +1561,7 @@ def _recover_civil_page(page, page_num, rec, primary_profile='STANDARD'):
                 primary_profile = prof_r
 
     # Step 2: Full-page `tha_best` recovery at 300 DPI ONLY if core fields/CID/HID are missing or vowel-garbled
-    bad_parent_labels = ('ชื่อ', 'ชชื่อ', 'ชซื้อ', 'ชซีอ', 'ซีือ', 'มารดา', 'บิดา')
+    bad_parent_labels = ('ชื่อ', 'ชชื่อ', 'ขชื่อ', 'ชซื้อ', 'ชซีอ', 'ชีอ', 'ชีือ', 'ขีือ', 'ขีอ', 'ซีือ', 'ซีอ', 'มารดา', 'บิดา')
     needs_full_reocr = (
         rec is None
         or not is_valid_thai_cid(rec.get('cid'))

@@ -407,7 +407,7 @@ def verify_excel_against_pdf(pdf_paths, excel_path, doc_type='auto', orig_names_
 
         used_pdf_indices = set()
         seen_excel_cids = {}
-        bad_labels = ('ชื่อ', 'ชชื่อ', 'ชซื้อ', 'ชซีอ', 'ซื้อ', 'เพศ', 'มารดาชื่อ', 'บิดาชื่อ', 'มารดา', 'บิดา')
+        bad_labels = ('ชื่อ', 'ชชื่อ', 'ขชื่อ', 'ชซื้อ', 'ชซีอ', 'ชีอ', 'ชีือ', 'ขีือ', 'ขีอ', 'ซีือ', 'ซีอ', 'ซื้อ', 'เพศ', 'มารดาชื่อ', 'บิดาชื่อ', 'มารดา', 'บิดา')
 
         for er in excel_rows:
             seq = er['seq']
@@ -517,7 +517,7 @@ def verify_excel_against_pdf(pdf_paths, excel_path, doc_type='auto', orig_names_
 
                 if (not ex_p or ex_p == '-') and pdf_p and pdf_p != '-':
                     _add_issue('error', seq, erow, pdf_pg_lbl, cid, name, f'ชื่อ{role_lbl}', ex_p, pdf_p, f'ใน Excel ไม่ได้ใส่ชื่อ{role_lbl} แต่ใน PDF ระบุว่า "{pdf_p}"')
-                elif ex_p and (ex_p in bad_labels or any(ex_p.startswith(lb) for lb in ('มารดาชื่อ', 'บิดาชื่อ', 'ชชื่อ', 'ชซื้อ', 'ชซีอ', 'ซีือ'))):
+                elif ex_p and (ex_p in bad_labels or any(ex_p.startswith(lb) for lb in ('มารดาชื่อ', 'บิดาชื่อ', 'ชชื่อ', 'ขชื่อ', 'ชซื้อ', 'ชซีอ', 'ชีอ', 'ชีือ', 'ขีือ', 'ซีือ'))):
                     _add_issue('error', seq, erow, pdf_pg_lbl, cid, name, f'ชื่อ{role_lbl}', ex_p, pdf_p, f'ชื่อ{role_lbl}มีคำหัวข้อแบบฟอร์มติดค้างอยู่ (ไม่ใช่ชื่อจริง)')
                 elif ex_p and (extractor._has_vowelless_thai_garble(ex_p) or _has_leading_combining_mark(ex_p)):
                     _add_issue('error', seq, erow, pdf_pg_lbl, cid, name, f'ชื่อ{role_lbl}', ex_p, pdf_p, f'ชื่อ{role_lbl}มีสระ/วรรณยุกต์หายหรือผิดรูปแบบภาษาไทย')

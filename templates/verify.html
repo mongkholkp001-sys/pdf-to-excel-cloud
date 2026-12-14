@@ -39,10 +39,12 @@
         background: #f1f5f9;
         border: 1px solid #e2e8f0;
     }
-    .nav-pills .nav-link.active {
-        background: #1a56db;
-        color: #ffffff;
-        border-color: #1a56db;
+    .nav-pills .nav-link.active,
+    .nav-pills .nav-link.active:hover,
+    .nav-pills .nav-link.active:focus {
+        background-color: #1a56db !important;
+        color: #ffffff !important;
+        border-color: #1a56db !important;
         box-shadow: 0 4px 12px rgba(26, 86, 219, 0.25);
     }
     .issue-row-error {
