@@ -1650,7 +1650,65 @@ def extract_land_pdf_to_records(pdf_paths, progress_callback=None, start_seq=1, 
     return records
 
 
-def merge_and_sort_land_pdfs(pdf_paths, output_pdf_path, sort_strategy='smart_deed', progress_callback=None, return_pages_meta=False, orig_names_map=None):
+_A4_WIDTH = 595.0
+_A4_HEIGHT = 842.0
+
+
+def _is_full_a4_page(page):
+    """Returns True if the visible page rect is already standard A4 (portrait or landscape)."""
+    w, h = page.rect.width, page.rect.height
+    is_portrait_a4 = (585.0 <= w <= 605.0) and (830.0 <= h <= 855.0)
+    is_landscape_a4 = (830.0 <= w <= 855.0) and (585.0 <= h <= 605.0)
+    return is_portrait_a4 or is_landscape_a4
+
+
+def _append_pages_with_a4_padding(out_doc, src_doc, start_p, end_p, pad_to_a4=True):
+    """
+    Appends pages [start_p..end_p] from src_doc into out_doc.
+    - Full-A4 pages use fast vector range copy (`insert_pdf`) with zero overhead.
+    - Non-full-A4 pages (e.g. vertically cropped 595x427pt reports) are placed cleanly
+      at the top of a fresh standard A4 portrait page (595x842pt) with white space below,
+      clipping strictly to the source page's visible CropBox so no hidden content leaks.
+    Returns the number of pages that were padded to A4.
+    """
+    if not pad_to_a4:
+        out_doc.insert_pdf(src_doc, from_page=start_p, to_page=end_p)
+        return 0
+
+    padded_count = 0
+    run_start = None
+    for pno in range(start_p, end_p + 1):
+        src_page = src_doc[pno]
+        if _is_full_a4_page(src_page):
+            if run_start is None:
+                run_start = pno
+        else:
+            if run_start is not None:
+                out_doc.insert_pdf(src_doc, from_page=run_start, to_page=pno - 1)
+                run_start = None
+
+            src_w = max(src_page.rect.width, 1.0)
+            src_h = max(src_page.rect.height, 1.0)
+            # Keep original scale if already <= A4; scale down proportionally only if wider/taller than A4
+            scale = min(1.0, _A4_WIDTH / src_w, _A4_HEIGHT / src_h)
+            dst_w = src_w * scale
+            dst_h = src_h * scale
+            x0 = (_A4_WIDTH - dst_w) / 2.0
+            y0 = 0.0
+            target_rect = fitz.Rect(x0, y0, x0 + dst_w, y0 + dst_h)
+
+            new_pg = out_doc.new_page(width=_A4_WIDTH, height=_A4_HEIGHT)
+            # show_pdf_page clips automatically to src_page's visible CropBox and preserves vector sharpness
+            new_pg.show_pdf_page(target_rect, src_doc, pno)
+            padded_count += 1
+
+    if run_start is not None:
+        out_doc.insert_pdf(src_doc, from_page=run_start, to_page=end_p)
+
+    return padded_count
+
+
+def merge_and_sort_land_pdfs(pdf_paths, output_pdf_path, sort_strategy='smart_deed', progress_callback=None, return_pages_meta=False, orig_names_map=None, pad_to_a4=True):
     """
     Merges multiple Land PDF files, automatically sorting pages so that:
       For each person (Summary Page):
@@ -1864,8 +1922,10 @@ def merge_and_sort_land_pdfs(pdf_paths, output_pdf_path, sort_strategy='smart_de
 
         final_pages_to_write = all_pages_meta if sort_strategy == 'strict_file_order' else ordered_pages
 
-        # Build output merged PDF (batch consecutive pages from same source PDF for speed)
+        # Build output merged PDF (batch consecutive pages from same source PDF for speed;
+        # automatically pad any short/cropped non-A4 pages onto full A4 portrait with white space)
         out_doc = fitz.open()
+        padded_a4_pages = 0
         idx_w = 0
         total_w = len(final_pages_to_write)
         while idx_w < total_w:
@@ -1880,11 +1940,15 @@ def merge_and_sort_land_pdfs(pdf_paths, output_pdf_path, sort_strategy='smart_de
                 idx_w += 1
                 end_p += 1
             if cur_path in open_docs:
-                out_doc.insert_pdf(open_docs[cur_path], from_page=start_p, to_page=end_p)
+                padded_a4_pages += _append_pages_with_a4_padding(
+                    out_doc, open_docs[cur_path], start_p, end_p, pad_to_a4=pad_to_a4
+                )
             else:
                 tmp_src = fitz.open(cur_path)
                 try:
-                    out_doc.insert_pdf(tmp_src, from_page=start_p, to_page=end_p)
+                    padded_a4_pages += _append_pages_with_a4_padding(
+                        out_doc, tmp_src, start_p, end_p, pad_to_a4=pad_to_a4
+                    )
                 finally:
                     tmp_src.close()
             idx_w += 1
@@ -1894,6 +1958,7 @@ def merge_and_sort_land_pdfs(pdf_paths, output_pdf_path, sort_strategy='smart_de
         out_doc.close()
 
         report['total_output_pages'] = len(final_pages_to_write)
+        report['padded_a4_pages'] = padded_a4_pages
         report['is_complete'] = (len(report['missing_details']) == 0 and len(report['orphan_details']) == 0)
         if return_pages_meta:
             return report, all_pages_meta

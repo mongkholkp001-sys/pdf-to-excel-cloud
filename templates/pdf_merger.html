@@ -128,12 +128,20 @@
                     <i class="bi bi-shield-check text-success me-1"></i>
                     <strong>โหมดป้องกันข้อมูลกระโดด:</strong> ระบบจะล็อกรายชื่อแต่ละคนไว้ด้วยกัน โดยเรียง <code>[หน้าสรุปของคนนั้น] &rarr; [หน้ารายละเอียดโฉนดแปลงที่ 1, 2, 3... ตามลำดับในตารางหน้าแรก]</code>
                 </div>
-                <div class="d-flex align-items-center gap-2">
-                    <label class="fw-semibold text-dark mb-0">รูปแบบการรวมหน้า:</label>
-                    <select id="mergeSortStrategy" class="form-select form-select-sm" style="width: auto;">
-                        <option value="smart_deed" selected>1. จับคู่หน้าแรก + เรียงรายละเอียดตามเลขโฉนดอัตโนมัติ (แนะนำ)</option>
-                        <option value="strict_file_order">2. เรียงตามลำดับไฟล์ที่แสดงในรายการด้านล่างเป๊ะๆ + เช็คเลขโฉนด</option>
-                    </select>
+                <div class="d-flex flex-wrap align-items-center gap-3">
+                    <div class="form-check form-switch mb-0" title="หากมีหน้าที่ตัดครึ่งหน้าหรือไม่เต็มขนาด A4 ระบบจะวางไว้ด้านบนของหน้ากระดาษ A4 เต็มแผ่นพร้อมพื้นที่ว่างด้านล่างให้อัตโนมัติ">
+                        <input class="form-check-input" type="checkbox" id="padToA4Check" checked>
+                        <label class="form-check-label fw-semibold text-dark" for="padToA4Check">
+                            <i class="bi bi-file-earmark-ruled text-primary me-1"></i>ปรับหน้าไม่เต็ม A4 ให้เต็มหน้ากระดาษ A4 อัตโนมัติ
+                        </label>
+                    </div>
+                    <div class="d-flex align-items-center gap-2">
+                        <label class="fw-semibold text-dark mb-0">รูปแบบการรวมหน้า:</label>
+                        <select id="mergeSortStrategy" class="form-select form-select-sm" style="width: auto;">
+                            <option value="smart_deed" selected>1. จับคู่หน้าแรก + เรียงรายละเอียดตามเลขโฉนดอัตโนมัติ (แนะนำ)</option>
+                            <option value="strict_file_order">2. เรียงตามลำดับไฟล์ที่แสดงในรายการด้านล่างเป๊ะๆ + เช็คเลขโฉนด</option>
+                        </select>
+                    </div>
                 </div>
             </div>
         </div>
@@ -575,6 +583,7 @@
         if (queuedFiles.length === 0) return;
 
         const sortStrategy = document.getElementById('mergeSortStrategy')?.value || 'smart_deed';
+        const padToA4 = document.getElementById('padToA4Check')?.checked ? '1' : '0';
         const jobId = 'merge_' + Date.now() + '_' + Math.random().toString(36).substr(2, 6);
         const formData = new FormData();
         let totalBytes = 0;
@@ -583,6 +592,7 @@
             totalBytes += f.size;
         });
         formData.append('sort_strategy', sortStrategy);
+        formData.append('pad_to_a4', padToA4);
         formData.append('job_id', jobId);
         formData.append('async_mode', '1');
 
@@ -644,8 +654,11 @@
             document.getElementById('btnSendToConverter').href = data.convert_page_url || `/dashboard?type=land&merged_id=${data.merged_id}`;
             document.getElementById('btnDownloadMergedPdf').href = data.merged_pdf_url;
             document.getElementById('btnDownloadMergedExcel').href = data.excel_url;
+            const a4Note = (rep.padded_a4_pages && rep.padded_a4_pages > 0)
+                ? ` | ปรับเต็มหน้า A4 อัตโนมัติ ${rep.padded_a4_pages} หน้า`
+                : '';
             document.getElementById('mergeSummaryStats').textContent = 
-                `รวมไฟล์ทั้งหมด ${rep.total_files} ไฟล์ (${rep.total_output_pages} หน้า) | ผู้ถือกรรมสิทธิ์ ${rep.total_persons} ราย | จับคู่เลขโฉนดสำเร็จ ${rep.matched_count} แปลง (บันทึกเข้าประวัติเรียบร้อยแล้ว)`;
+                `รวมไฟล์ทั้งหมด ${rep.total_files} ไฟล์ (${rep.total_output_pages} หน้า${a4Note}) | ผู้ถือกรรมสิทธิ์ ${rep.total_persons} ราย | จับคู่เลขโฉนดสำเร็จ ${rep.matched_count} แปลง (บันทึกเข้าประวัติเรียบร้อยแล้ว)`;
 
             const missing = rep.missing_details || [];
             const orphans = rep.orphan_details || [];

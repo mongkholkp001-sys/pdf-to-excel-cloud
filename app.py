@@ -332,6 +332,7 @@ def merge_land_pdf_api():
         return jsonify({'success': False, 'error': 'กรุณาเลือกไฟล์ PDF อย่างน้อย 1 ไฟล์'}), 400
 
     sort_strategy = request.form.get('sort_strategy', 'smart_deed').strip()
+    pad_to_a4 = request.form.get('pad_to_a4', '1').strip() != '0'
     job_id = request.form.get('job_id', '').strip()
     async_mode = request.form.get('async_mode', '').strip() == '1'
     client_ip = request.headers.get('X-Forwarded-For', request.remote_addr)
@@ -387,7 +388,8 @@ def merge_land_pdf_api():
                     sort_strategy=sort_strategy,
                     progress_callback=on_merge_progress,
                     return_pages_meta=True,
-                    orig_names_map=orig_names_map
+                    orig_names_map=orig_names_map,
+                    pad_to_a4=pad_to_a4
                 )
 
                 if job_id:
