@@ -1,0 +1,740 @@
+{% extends "base.html" %}
+{% block title %}ตรวจสอบความถูกต้อง & จัดเรียง PDF ตาม Excel - PDF to Excel System{% endblock %}
+
+{% block extra_css %}
+<style>
+    .verify-dropzone {
+        border: 2px dashed #cbd5e1;
+        border-radius: 14px;
+        padding: 24px 18px;
+        text-align: center;
+        background: #f8fafc;
+        transition: all 0.2s ease;
+        cursor: pointer;
+    }
+    .verify-dropzone:hover, .verify-dropzone.dragover {
+        border-color: #2563eb;
+        background: #eff6ff;
+    }
+    .verify-dropzone.has-file {
+        border-color: #0e9f6e;
+        background: #ecfdf5;
+    }
+    .kpi-card {
+        border-radius: 12px;
+        border: 1px solid #e2e8f0;
+        padding: 16px;
+        background: #ffffff;
+    }
+    .kpi-value {
+        font-size: 1.7rem;
+        font-weight: 700;
+        line-height: 1.1;
+    }
+    .nav-pills .nav-link {
+        border-radius: 10px;
+        font-weight: 600;
+        padding: 12px 20px;
+        color: #334155;
+        background: #f1f5f9;
+        border: 1px solid #e2e8f0;
+    }
+    .nav-pills .nav-link.active {
+        background: #1a56db;
+        color: #ffffff;
+        border-color: #1a56db;
+        box-shadow: 0 4px 12px rgba(26, 86, 219, 0.25);
+    }
+    .issue-row-error {
+        background-color: #fef2f2 !important;
+    }
+    .issue-row-warning {
+        background-color: #fffbeb !important;
+    }
+</style>
+{% endblock %}
+
+{% block content %}
+<div class="row justify-content-center">
+    <div class="col-lg-11">
+        <!-- Header -->
+        <div class="d-flex flex-wrap justify-content-between align-items-center mb-4 gap-2">
+            <div>
+                <h3 class="fw-bold mb-1">
+                    <i class="bi bi-patch-check-fill text-success me-2"></i>ตรวจสอบความถูกต้อง & จัดเรียงไฟล์ PDF ตามลำดับ Excel
+                </h3>
+                <p class="text-muted mb-0">
+                    ตรวจสอบความครบถ้วน/ถูกต้องของไฟล์ Excel เทียบกับ PDF ต้นฉบับ (ท.ร.14/1 และ กรรมสิทธิ์ที่ดิน) และจัดเรียงหน้า PDF ใหม่ให้ตรงลำดับใน Excel ก่อนส่งงาน
+                </p>
+            </div>
+            <div>
+                <a href="{{ url_for('dashboard') }}" class="btn btn-outline-secondary">
+                    <i class="bi bi-arrow-left me-1"></i> กลับหน้าแปลงไฟล์
+                </a>
+            </div>
+        </div>
+
+        <!-- Mode Selector Tabs -->
+        <ul class="nav nav-pills mb-4 gap-2" id="verifyTabs" role="tablist">
+            <li class="nav-item" role="presentation">
+                <button class="nav-link active" id="tab-check-btn" data-bs-toggle="pill" data-bs-target="#pane-check" type="button" role="tab">
+                    <i class="bi bi-clipboard2-check me-2"></i>1. ตรวจสอบผล ท.ร. / กรรมสิทธิ์ (PDF เทียบ Excel)
+                </button>
+            </li>
+            <li class="nav-item" role="presentation">
+                <button class="nav-link" id="tab-reorder-btn" data-bs-toggle="pill" data-bs-target="#pane-reorder" type="button" role="tab">
+                    <i class="bi bi-sort-numeric-down me-2"></i>2. จัดเรียงไฟล์ PDF ให้ตรงตามลำดับใน Excel
+                </button>
+            </li>
+        </ul>
+
+        <div class="tab-content">
+            <!-- ========================================================= -->
+            <!-- TAB 1: VERIFY EXCEL AGAINST PDF                           -->
+            <!-- ========================================================= -->
+            <div class="tab-pane fade show active" id="pane-check" role="tabpanel">
+                <div class="card p-4 mb-4">
+                    <div class="d-flex flex-wrap justify-content-between align-items-center mb-3 gap-2">
+                        <div>
+                            <h5 class="fw-bold mb-1 text-primary">
+                                <i class="bi bi-search me-1"></i> ตรวจสอบข้อมูล Excel เทียบกับไฟล์ PDF ต้นฉบับ
+                            </h5>
+                            <div class="small text-muted">
+                                ตรวจ Checksum บัตรประชาชน 13 หลัก / รหัสบ้าน 11 หลัก, ชื่อบิดา–มารดา, อายุ, ที่อยู่ตรงทะเบียนกรมการปกครอง (77 จังหวัด / 7,436 ตำบล), เลขโฉนด และแจ้งลำดับที่ผิดหรือตกหล่น
+                            </div>
+                        </div>
+                        <div class="d-flex align-items-center gap-2">
+                            <label class="fw-semibold small mb-0">ประเภทเอกสาร:</label>
+                            <select id="checkDocType" class="form-select form-select-sm" style="width: auto;">
+                                <option value="auto" selected>ตรวจจับอัตโนมัติ (แนะนำ)</option>
+                                <option value="civil">ท.ร.14/1 (ทะเบียนราษฎร)</option>
+                                <option value="land">กรรมสิทธิ์ที่ดิน (กรมที่ดิน)</option>
+                            </select>
+                        </div>
+                    </div>
+
+                    <div class="row g-3 mb-3">
+                        <div class="col-md-6">
+                            <div class="verify-dropzone" id="checkPdfZone" onclick="document.getElementById('checkPdfInput').click()">
+                                <input type="file" id="checkPdfInput" accept=".pdf" multiple class="d-none">
+                                <i class="bi bi-file-earmark-pdf-fill text-danger fs-1 d-block mb-2"></i>
+                                <div class="fw-bold mb-1">1. เลือกไฟล์ PDF ต้นฉบับ (เลือกได้หลายไฟล์)</div>
+                                <div class="small text-muted" id="checkPdfLabel">คลิกเพื่อเลือกไฟล์ .pdf (ท.ร.14/1 หรือ กรรมสิทธิ์ที่ดิน)</div>
+                            </div>
+                        </div>
+                        <div class="col-md-6">
+                            <div class="verify-dropzone" id="checkExcelZone" onclick="document.getElementById('checkExcelInput').click()">
+                                <input type="file" id="checkExcelInput" accept=".xlsx,.xlsm" class="d-none">
+                                <i class="bi bi-file-earmark-excel-fill text-success fs-1 d-block mb-2"></i>
+                                <div class="fw-bold mb-1">2. เลือกไฟล์ Excel ที่ต้องการตรวจสอบ (.xlsx)</div>
+                                <div class="small text-muted" id="checkExcelLabel">คลิกเพื่อเลือกไฟล์ .xlsx ที่ต้องการตรวจก่อนส่ง</div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="d-flex justify-content-end gap-2">
+                        <button type="button" class="btn btn-outline-secondary" onclick="resetCheckForm()">
+                            <i class="bi bi-arrow-counterclockwise me-1"></i> ล้างไฟล์
+                        </button>
+                        <button type="button" class="btn btn-primary btn-lg px-4 fw-bold" id="btnRunVerify" onclick="runVerifyExcelPdf()">
+                            <i class="bi bi-shield-check me-2"></i> เริ่มตรวจสอบความถูกต้อง
+                        </button>
+                    </div>
+
+                    <!-- Progress -->
+                    <div id="checkLoading" class="d-none mt-4 p-3 bg-light rounded-3 border">
+                        <div class="d-flex justify-content-between align-items-center mb-2">
+                            <strong id="checkStageTitle" class="text-primary">กำลังอัปโหลดและเริ่มตรวจสอบ...</strong>
+                            <span id="checkProgressBadge" class="badge bg-primary">0%</span>
+                        </div>
+                        <div class="progress mb-2" style="height: 12px;">
+                            <div id="checkProgressBar" class="progress-bar progress-bar-striped progress-bar-animated" style="width: 2%;"></div>
+                        </div>
+                        <div id="checkStatusDetail" class="small text-muted">กำลังเตรียมข้อมูล...</div>
+                    </div>
+                </div>
+
+                <!-- Verification Result Section -->
+                <div id="checkResultSection" class="d-none">
+                    <!-- Summary Banner -->
+                    <div id="checkBanner" class="mb-3"></div>
+
+                    <!-- KPI Row -->
+                    <div class="row g-3 mb-3">
+                        <div class="col-6 col-md-3">
+                            <div class="kpi-card text-center">
+                                <div class="small text-muted mb-1">แถวใน Excel / ใน PDF</div>
+                                <div class="kpi-value text-primary" id="kpiTotal">-</div>
+                            </div>
+                        </div>
+                        <div class="col-6 col-md-3">
+                            <div class="kpi-card text-center">
+                                <div class="small text-muted mb-1">ผ่านถูกต้องครบถ้วน</div>
+                                <div class="kpi-value text-success" id="kpiClean">-</div>
+                            </div>
+                        </div>
+                        <div class="col-6 col-md-3">
+                            <div class="kpi-card text-center">
+                                <div class="small text-muted mb-1">จุดผิดพลาด (ต้องแก้)</div>
+                                <div class="kpi-value text-danger" id="kpiErrors">-</div>
+                            </div>
+                        </div>
+                        <div class="col-6 col-md-3">
+                            <div class="kpi-card text-center">
+                                <div class="small text-muted mb-1">แจ้งเตือน / ตกหล่น</div>
+                                <div class="kpi-value text-warning" id="kpiWarnings">-</div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- Issue Table Card -->
+                    <div class="card p-4">
+                        <div class="d-flex flex-wrap justify-content-between align-items-center mb-3 gap-2">
+                            <div class="d-flex align-items-center gap-2">
+                                <h5 class="fw-bold mb-0"><i class="bi bi-list-check me-2 text-danger"></i>รายการที่ตรวจสอบพบ</h5>
+                                <div class="btn-group btn-group-sm" role="group">
+                                    <button type="button" class="btn btn-outline-secondary active" onclick="filterIssues('all', this)">ทั้งหมด</button>
+                                    <button type="button" class="btn btn-outline-danger" onclick="filterIssues('error', this)">เฉพาะผิดพลาด</button>
+                                    <button type="button" class="btn btn-outline-warning" onclick="filterIssues('warning', this)">เฉพาะแจ้งเตือน</button>
+                                </div>
+                            </div>
+                            <a href="#" id="btnDownloadVerifyReport" class="btn btn-success fw-semibold">
+                                <i class="bi bi-file-earmark-excel me-1"></i> ดาวน์โหลดรายงานตรวจสอบ (.xlsx)
+                            </a>
+                        </div>
+
+                        <div class="table-responsive">
+                            <table class="table table-bordered table-sm align-middle mb-0">
+                                <thead class="table-dark">
+                                    <tr>
+                                        <th class="text-center" style="width: 90px;">ระดับ</th>
+                                        <th class="text-center" style="width: 85px;">ลำดับ Excel</th>
+                                        <th class="text-center" style="width: 75px;">แถวที่</th>
+                                        <th class="text-center" style="width: 95px;">หน้า PDF</th>
+                                        <th style="width: 155px;">เลขบัตร / รายชื่อ</th>
+                                        <th style="width: 140px;">ช่องที่ตรวจพบ</th>
+                                        <th>ค่าเดิมใน Excel</th>
+                                        <th>ค่าจาก PDF / คำแนะนำ</th>
+                                        <th>รายละเอียด</th>
+                                    </tr>
+                                </thead>
+                                <tbody id="checkIssuesBody"></tbody>
+                            </table>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- ========================================================= -->
+            <!-- TAB 2: REORDER PDF BY EXCEL SEQUENCE                      -->
+            <!-- ========================================================= -->
+            <div class="tab-pane fade" id="pane-reorder" role="tabpanel">
+                <div class="card p-4 mb-4">
+                    <div class="d-flex flex-wrap justify-content-between align-items-center mb-3 gap-2">
+                        <div>
+                            <h5 class="fw-bold mb-1 text-primary">
+                                <i class="bi bi-arrow-down-up me-1"></i> จัดเรียงหน้าไฟล์ PDF ใหม่ให้ตรงตามลำดับในไฟล์ Excel
+                            </h5>
+                            <div class="small text-muted">
+                                ระบบจะอ่านลำดับรายชื่อ/เลขบัตรประชาชน 1, 2, 3... จากไฟล์ Excel แล้วดึงหน้า PDF ของแต่ละคน (รวมชุดหน้าสรุป+โฉนดสำหรับที่ดิน) มาจัดเรียงใหม่ให้ตรงลำดับเป๊ะๆ พร้อมแจ้งรายชื่อที่ขาดหาย
+                            </div>
+                        </div>
+                        <div class="d-flex align-items-center gap-2">
+                            <label class="fw-semibold small mb-0">ประเภทเอกสาร:</label>
+                            <select id="reorderDocType" class="form-select form-select-sm" style="width: auto;">
+                                <option value="auto" selected>ตรวจจับอัตโนมัติ (แนะนำ)</option>
+                                <option value="civil">ท.ร.14/1 (ทะเบียนราษฎร)</option>
+                                <option value="land">กรรมสิทธิ์ที่ดิน (กรมที่ดิน)</option>
+                            </select>
+                        </div>
+                    </div>
+
+                    <div class="row g-3 mb-3">
+                        <div class="col-md-6">
+                            <div class="verify-dropzone" id="reorderExcelZone" onclick="document.getElementById('reorderExcelInput').click()">
+                                <input type="file" id="reorderExcelInput" accept=".xlsx,.xlsm" class="d-none">
+                                <i class="bi bi-file-earmark-spreadsheet-fill text-success fs-1 d-block mb-2"></i>
+                                <div class="fw-bold mb-1">1. เลือกไฟล์ Excel ที่ต้องการยึดลำดับ (.xlsx)</div>
+                                <div class="small text-muted" id="reorderExcelLabel">ต้องมีคอลัมน์ เลขบัตรประชาชน และ/หรือ ชื่อ-นามสกุล</div>
+                            </div>
+                        </div>
+                        <div class="col-md-6">
+                            <div class="verify-dropzone" id="reorderPdfZone" onclick="document.getElementById('reorderPdfInput').click()">
+                                <input type="file" id="reorderPdfInput" accept=".pdf" multiple class="d-none">
+                                <i class="bi bi-file-earmark-pdf-fill text-danger fs-1 d-block mb-2"></i>
+                                <div class="fw-bold mb-1">2. เลือกไฟล์ PDF ที่ต้องการจัดเรียงใหม่ (1 หรือหลายไฟล์)</div>
+                                <div class="small text-muted" id="reorderPdfLabel">คลิกเพื่อเลือกไฟล์ .pdf</div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- Options Bar -->
+                    <div class="d-flex flex-wrap justify-content-between align-items-center bg-light p-3 rounded-3 border mb-3 gap-3">
+                        <div class="form-check form-switch mb-0">
+                            <input class="form-check-input" type="checkbox" id="reorderPadA4" checked>
+                            <label class="form-check-label fw-semibold" for="reorderPadA4">
+                                <i class="bi bi-file-earmark-ruled text-primary me-1"></i>ปรับหน้าไม่เต็ม A4 ให้เต็มหน้ากระดาษ A4 อัตโนมัติ
+                            </label>
+                        </div>
+                        <div class="d-flex align-items-center gap-2">
+                            <label class="small fw-semibold mb-0">หน้า PDF ส่วนเกินที่ไม่มีใน Excel:</label>
+                            <select id="reorderKeepUnmatched" class="form-select form-select-sm" style="width: auto;">
+                                <option value="append" selected>เก็บไว้ท้ายไฟล์ PDF (ปลอดภัย ไม่ทิ้งหน้า)</option>
+                                <option value="drop">ตัดออก (เอาเฉพาะรายชื่อที่มีใน Excel เท่านั้น)</option>
+                            </select>
+                        </div>
+                    </div>
+
+                    <div class="d-flex justify-content-end gap-2">
+                        <button type="button" class="btn btn-outline-secondary" onclick="resetReorderForm()">
+                            <i class="bi bi-arrow-counterclockwise me-1"></i> ล้างไฟล์
+                        </button>
+                        <button type="button" class="btn btn-success btn-lg px-4 fw-bold" id="btnRunReorder" onclick="runReorderPdfByExcel()">
+                            <i class="bi bi-magic me-2"></i> จัดเรียงไฟล์ PDF ตามลำดับ Excel
+                        </button>
+                    </div>
+
+                    <!-- Progress -->
+                    <div id="reorderLoading" class="d-none mt-4 p-3 bg-light rounded-3 border">
+                        <div class="d-flex justify-content-between align-items-center mb-2">
+                            <strong id="reorderStageTitle" class="text-success">กำลังอัปโหลดและเริ่มจัดเรียงไฟล์ PDF...</strong>
+                            <span id="reorderProgressBadge" class="badge bg-success">0%</span>
+                        </div>
+                        <div class="progress mb-2" style="height: 12px;">
+                            <div id="reorderProgressBar" class="progress-bar bg-success progress-bar-striped progress-bar-animated" style="width: 2%;"></div>
+                        </div>
+                        <div id="reorderStatusDetail" class="small text-muted">กำลังเตรียมข้อมูล...</div>
+                    </div>
+                </div>
+
+                <!-- Reorder Result Section -->
+                <div id="reorderResultSection" class="d-none">
+                    <div class="card p-4 mb-3 border-0 shadow-sm" style="border-left: 5px solid #0e9f6e !important;">
+                        <div class="d-flex flex-wrap justify-content-between align-items-center gap-3">
+                            <div>
+                                <h4 class="fw-bold text-success mb-1">
+                                    <i class="bi bi-check-circle-fill me-2"></i>จัดเรียงไฟล์ PDF ตามลำดับ Excel เสร็จสมบูรณ์!
+                                </h4>
+                                <div class="text-muted" id="reorderSummaryStats"></div>
+                            </div>
+                            <a href="#" id="btnDownloadReorderedPdf" class="btn btn-danger btn-lg px-4 fw-bold shadow-sm">
+                                <i class="bi bi-file-earmark-pdf-fill me-2"></i> ดาวน์โหลดไฟล์ PDF ที่เรียงลำดับแล้ว
+                            </a>
+                        </div>
+                    </div>
+
+                    <div id="reorderAlertsBox" class="mb-3"></div>
+
+                    <div class="card p-4">
+                        <h5 class="fw-bold mb-3"><i class="bi bi-table me-2 text-primary"></i>ตารางเปรียบเทียบลำดับเดิม &rarr; ลำดับใหม่ตาม Excel</h5>
+                        <div class="table-responsive">
+                            <table class="table table-bordered table-hover table-sm align-middle mb-0">
+                                <thead class="table-dark">
+                                    <tr>
+                                        <th class="text-center" style="width: 90px;">ลำดับ Excel</th>
+                                        <th style="width: 165px;">เลขบัตรประชาชน</th>
+                                        <th>ชื่อ-นามสกุล</th>
+                                        <th>ตำแหน่งเดิมใน PDF</th>
+                                        <th class="text-center" style="width: 125px;">หน้าใหม่ใน PDF</th>
+                                        <th class="text-center" style="width: 150px;">วิธีจับคู่</th>
+                                        <th class="text-center" style="width: 120px;">สถานะลำดับ</th>
+                                    </tr>
+                                </thead>
+                                <tbody id="reorderMappingBody"></tbody>
+                            </table>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+{% endblock %}
+
+{% block extra_js %}
+<script>
+let allCheckIssues = [];
+
+function escapeHtml(s) {
+    return String(s ?? '')
+        .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+}
+
+function bindFileZone(inputId, zoneId, labelId, isMulti) {
+    const inp = document.getElementById(inputId);
+    const zone = document.getElementById(zoneId);
+    const lbl = document.getElementById(labelId);
+
+    const updateUI = () => {
+        if (inp.files && inp.files.length > 0) {
+            zone.classList.add('has-file');
+            let totalBytes = 0;
+            for (const f of inp.files) totalBytes += f.size;
+            const mb = (totalBytes / (1024 * 1024)).toFixed(2);
+            if (inp.files.length === 1) {
+                lbl.innerHTML = `<span class="text-success fw-bold">${escapeHtml(inp.files[0].name)} (${mb} MB)</span>`;
+            } else {
+                lbl.innerHTML = `<span class="text-success fw-bold">เลือกแล้ว ${inp.files.length} ไฟล์ (${mb} MB)</span>`;
+            }
+        } else {
+            zone.classList.remove('has-file');
+        }
+    };
+
+    inp.addEventListener('change', updateUI);
+    zone.addEventListener('dragover', (e) => { e.preventDefault(); zone.classList.add('dragover'); });
+    zone.addEventListener('dragleave', () => zone.classList.remove('dragover'));
+    zone.addEventListener('drop', (e) => {
+        e.preventDefault();
+        zone.classList.remove('dragover');
+        if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+            inp.files = e.dataTransfer.files;
+            updateUI();
+        }
+    });
+}
+
+bindFileZone('checkPdfInput', 'checkPdfZone', 'checkPdfLabel', true);
+bindFileZone('checkExcelInput', 'checkExcelZone', 'checkExcelLabel', false);
+bindFileZone('reorderExcelInput', 'reorderExcelZone', 'reorderExcelLabel', false);
+bindFileZone('reorderPdfInput', 'reorderPdfZone', 'reorderPdfLabel', true);
+
+function resetCheckForm() {
+    document.getElementById('checkPdfInput').value = '';
+    document.getElementById('checkExcelInput').value = '';
+    document.getElementById('checkPdfZone').classList.remove('has-file');
+    document.getElementById('checkExcelZone').classList.remove('has-file');
+    document.getElementById('checkPdfLabel').textContent = 'คลิกเพื่อเลือกไฟล์ .pdf (ท.ร.14/1 หรือ กรรมสิทธิ์ที่ดิน)';
+    document.getElementById('checkExcelLabel').textContent = 'คลิกเพื่อเลือกไฟล์ .xlsx ที่ต้องการตรวจก่อนส่ง';
+    document.getElementById('checkResultSection').classList.add('d-none');
+}
+
+function resetReorderForm() {
+    document.getElementById('reorderExcelInput').value = '';
+    document.getElementById('reorderPdfInput').value = '';
+    document.getElementById('reorderExcelZone').classList.remove('has-file');
+    document.getElementById('reorderPdfZone').classList.remove('has-file');
+    document.getElementById('reorderExcelLabel').textContent = 'ต้องมีคอลัมน์ เลขบัตรประชาชน และ/หรือ ชื่อ-นามสกุล';
+    document.getElementById('reorderPdfLabel').textContent = 'คลิกเพื่อเลือกไฟล์ .pdf';
+    document.getElementById('reorderResultSection').classList.add('d-none');
+}
+
+function uploadWithXhr(url, formData, barEl, badgeEl, stageEl, detailEl) {
+    return new Promise((resolve, reject) => {
+        const xhr = new XMLHttpRequest();
+        xhr.open('POST', url, true);
+        xhr.upload.onprogress = (ev) => {
+            if (ev.lengthComputable && ev.total > 0) {
+                const upPct = Math.min(12, Math.max(2, Math.round((ev.loaded / ev.total) * 12)));
+                barEl.style.width = upPct + '%';
+                badgeEl.textContent = upPct + '%';
+                const lMb = (ev.loaded / (1024 * 1024)).toFixed(2);
+                const tMb = (ev.total / (1024 * 1024)).toFixed(2);
+                if (ev.loaded >= ev.total) {
+                    stageEl.textContent = 'อัปโหลดครบแล้ว กำลังประมวลผลบนเซิร์ฟเวอร์...';
+                    detailEl.textContent = `รับไฟล์ครบ (${tMb} MB) แล้ว กำลังเริ่มอ่านและตรวจสอบ...`;
+                } else {
+                    detailEl.textContent = `กำลังอัปโหลดไฟล์ (${lMb} / ${tMb} MB)...`;
+                }
+            }
+        };
+        xhr.onload = () => {
+            try {
+                resolve(JSON.parse(xhr.responseText));
+            } catch (e) {
+                reject(new Error('เซิร์ฟเวอร์ตอบกลับผิดรูปแบบ (' + xhr.status + ')'));
+            }
+        };
+        xhr.onerror = () => reject(new Error('การเชื่อมต่อเครือข่ายขัดข้องขณะอัปโหลดไฟล์'));
+        xhr.send(formData);
+    });
+}
+
+function pollJobProgress(jobId, barEl, badgeEl, stageEl, detailEl, onSuccess, onError) {
+    const timer = setInterval(async () => {
+        try {
+            const resp = await fetch(`/api/upload-progress/${encodeURIComponent(jobId)}`);
+            if (!resp.ok) return;
+            const info = await resp.json();
+            if (typeof info.progress === 'number') {
+                barEl.style.width = info.progress + '%';
+                badgeEl.textContent = info.progress + '%';
+            }
+            if (info.message) {
+                detailEl.textContent = info.message;
+                if (info.progress >= 15 && !info.done) stageEl.textContent = info.message;
+            }
+            if (info.done) {
+                clearInterval(timer);
+                if (info.error) {
+                    onError(info.error);
+                } else if (info.result) {
+                    onSuccess(info.result);
+                } else {
+                    onError('ไม่พบผลลัพธ์จากเซิร์ฟเวอร์');
+                }
+            }
+        } catch (err) {
+            // transient network hiccup - keep polling
+        }
+    }, 1000);
+}
+
+function renderCheckIssues(filterMode = 'all') {
+    const tbody = document.getElementById('checkIssuesBody');
+    const filtered = allCheckIssues.filter(it => filterMode === 'all' || it.severity === filterMode);
+    if (filtered.length === 0) {
+        tbody.innerHTML = `<tr><td colspan="9" class="text-center py-4 text-success fw-bold"><i class="bi bi-check-circle-fill me-2"></i>ไม่พบข้อผิดพลาดในหมวดนี้!</td></tr>`;
+        return;
+    }
+    tbody.innerHTML = filtered.map(it => {
+        const isErr = it.severity === 'error';
+        const rowCls = isErr ? 'issue-row-error' : 'issue-row-warning';
+        const badge = isErr
+            ? '<span class="badge bg-danger">ผิดพลาด</span>'
+            : '<span class="badge bg-warning text-dark">แจ้งเตือน</span>';
+        return `
+            <tr class="${rowCls}">
+                <td class="text-center">${badge}</td>
+                <td class="text-center fw-bold">${escapeHtml(it.excel_seq)}</td>
+                <td class="text-center">${escapeHtml(it.excel_row)}</td>
+                <td class="text-center">${escapeHtml(it.pdf_page)}</td>
+                <td>
+                    <div class="fw-semibold">${escapeHtml(it.name)}</div>
+                    <div class="small text-muted">${escapeHtml(it.cid)}</div>
+                </td>
+                <td class="fw-semibold text-dark">${escapeHtml(it.field)}</td>
+                <td class="text-danger fw-semibold">${escapeHtml(it.excel_val)}</td>
+                <td class="text-success fw-semibold">${escapeHtml(it.pdf_val)}</td>
+                <td class="small">${escapeHtml(it.message)}</td>
+            </tr>
+        `;
+    }).join('');
+}
+
+function filterIssues(mode, btn) {
+    btn.parentElement.querySelectorAll('button').forEach(b => b.classList.remove('active'));
+    btn.classList.add('active');
+    renderCheckIssues(mode);
+}
+
+async function runVerifyExcelPdf() {
+    const pdfInp = document.getElementById('checkPdfInput');
+    const xlsInp = document.getElementById('checkExcelInput');
+    if (!pdfInp.files || pdfInp.files.length === 0) {
+        Swal.fire({ icon: 'warning', title: 'กรุณาเลือกไฟล์ PDF ต้นฉบับ' });
+        return;
+    }
+    if (!xlsInp.files || xlsInp.files.length === 0) {
+        Swal.fire({ icon: 'warning', title: 'กรุณาเลือกไฟล์ Excel (.xlsx) ที่ต้องการตรวจสอบ' });
+        return;
+    }
+
+    const jobId = 'verify_' + Date.now() + '_' + Math.random().toString(36).substr(2, 6);
+    const fd = new FormData();
+    for (const f of pdfInp.files) fd.append('pdf_files', f);
+    fd.append('excel_file', xlsInp.files[0]);
+    fd.append('doc_type', document.getElementById('checkDocType').value);
+    fd.append('job_id', jobId);
+
+    const loading = document.getElementById('checkLoading');
+    const resSec = document.getElementById('checkResultSection');
+    const bar = document.getElementById('checkProgressBar');
+    const badge = document.getElementById('checkProgressBadge');
+    const stage = document.getElementById('checkStageTitle');
+    const detail = document.getElementById('checkStatusDetail');
+    const btn = document.getElementById('btnRunVerify');
+
+    btn.disabled = true;
+    loading.classList.remove('d-none');
+    resSec.classList.add('d-none');
+    bar.style.width = '2%';
+    badge.textContent = '2%';
+
+    const handleSuccess = (data) => {
+        btn.disabled = false;
+        loading.classList.add('d-none');
+        if (!data || !data.success) {
+            Swal.fire({ icon: 'error', title: 'ตรวจสอบไม่สำเร็จ', text: (data && data.error) || 'เกิดข้อผิดพลาด' });
+            return;
+        }
+        const rep = data.report;
+        const sum = rep.summary;
+        allCheckIssues = rep.issues || [];
+
+        document.getElementById('kpiTotal').textContent = `${sum.excel_rows} / ${sum.pdf_records}`;
+        document.getElementById('kpiClean').textContent = `${sum.clean_rows}`;
+        document.getElementById('kpiErrors').textContent = `${sum.error_count}`;
+        document.getElementById('kpiWarnings').textContent = `${sum.warning_count} / ตกหล่น ${sum.missing_in_excel_count}`;
+        document.getElementById('btnDownloadVerifyReport').href = data.report_excel_url;
+
+        const banner = document.getElementById('checkBanner');
+        if (sum.is_clean) {
+            banner.innerHTML = `
+                <div class="alert alert-success d-flex align-items-center shadow-sm">
+                    <i class="bi bi-patch-check-fill fs-2 me-3"></i>
+                    <div>
+                        <strong>ตรวจสอบผ่าน 100% ข้อมูลครบถ้วนและตรงกับ PDF ต้นฉบับ!</strong>
+                        <div class="small">ตรวจครบทั้ง ${sum.excel_rows} รายการ ไม่พบจุดผิดพลาดหรือรายการตกหล่น พร้อมส่งงานได้ทันที</div>
+                    </div>
+                </div>
+            `;
+        } else {
+            banner.innerHTML = `
+                <div class="alert alert-danger d-flex align-items-center shadow-sm">
+                    <i class="bi bi-exclamation-octagon-fill fs-2 me-3"></i>
+                    <div>
+                        <strong>พบจุดผิดพลาด ${sum.error_count} จุด และแจ้งเตือน ${sum.warning_count} จุด (กระทบ ${sum.rows_with_issues} แถว จาก ${sum.excel_rows} แถว)</strong>
+                        <div class="small">กรุณาดูลำดับที่ระบุในตารางด้านล่างเพื่อแก้ไขก่อนส่งงาน (มีใน PDF แต่ตกหล่นจาก Excel: ${sum.missing_in_excel_count} รายการ)</div>
+                    </div>
+                </div>
+            `;
+        }
+
+        renderCheckIssues('all');
+        resSec.classList.remove('d-none');
+        resSec.scrollIntoView({ behavior: 'smooth' });
+    };
+
+    try {
+        const initRes = await uploadWithXhr("{{ url_for('verify_excel_pdf_api') }}", fd, bar, badge, stage, detail);
+        if (!initRes.success) {
+            btn.disabled = false;
+            loading.classList.add('d-none');
+            Swal.fire({ icon: 'error', title: 'เกิดข้อผิดพลาด', text: initRes.error || 'ไม่สามารถเริ่มตรวจสอบได้' });
+            return;
+        }
+        if (initRes.async) {
+            pollJobProgress(jobId, bar, badge, stage, detail, handleSuccess, (errMsg) => {
+                btn.disabled = false;
+                loading.classList.add('d-none');
+                Swal.fire({ icon: 'error', title: 'เกิดข้อผิดพลาด', text: errMsg });
+            });
+        } else {
+            handleSuccess(initRes);
+        }
+    } catch (err) {
+        btn.disabled = false;
+        loading.classList.add('d-none');
+        Swal.fire({ icon: 'error', title: 'เกิดข้อผิดพลาดในการเชื่อมต่อ', text: err.message });
+    }
+}
+
+async function runReorderPdfByExcel() {
+    const xlsInp = document.getElementById('reorderExcelInput');
+    const pdfInp = document.getElementById('reorderPdfInput');
+    if (!xlsInp.files || xlsInp.files.length === 0) {
+        Swal.fire({ icon: 'warning', title: 'กรุณาเลือกไฟล์ Excel ที่ต้องการยึดลำดับ' });
+        return;
+    }
+    if (!pdfInp.files || pdfInp.files.length === 0) {
+        Swal.fire({ icon: 'warning', title: 'กรุณาเลือกไฟล์ PDF ที่ต้องการจัดเรียงใหม่' });
+        return;
+    }
+
+    const jobId = 'reorder_' + Date.now() + '_' + Math.random().toString(36).substr(2, 6);
+    const fd = new FormData();
+    fd.append('excel_file', xlsInp.files[0]);
+    for (const f of pdfInp.files) fd.append('pdf_files', f);
+    fd.append('doc_type', document.getElementById('reorderDocType').value);
+    fd.append('pad_to_a4', document.getElementById('reorderPadA4').checked ? '1' : '0');
+    fd.append('keep_unmatched', document.getElementById('reorderKeepUnmatched').value);
+    fd.append('job_id', jobId);
+
+    const loading = document.getElementById('reorderLoading');
+    const resSec = document.getElementById('reorderResultSection');
+    const bar = document.getElementById('reorderProgressBar');
+    const badge = document.getElementById('reorderProgressBadge');
+    const stage = document.getElementById('reorderStageTitle');
+    const detail = document.getElementById('reorderStatusDetail');
+    const btn = document.getElementById('btnRunReorder');
+
+    btn.disabled = true;
+    loading.classList.remove('d-none');
+    resSec.classList.add('d-none');
+    bar.style.width = '2%';
+    badge.textContent = '2%';
+
+    const handleSuccess = (data) => {
+        btn.disabled = false;
+        loading.classList.add('d-none');
+        if (!data || !data.success) {
+            Swal.fire({ icon: 'error', title: 'จัดเรียงไม่สำเร็จ', text: (data && data.error) || 'เกิดข้อผิดพลาด' });
+            return;
+        }
+        const rep = data.report;
+        const sum = rep.summary;
+        const a4Txt = sum.padded_a4_pages > 0 ? ` | ปรับเต็มหน้า A4 ${sum.padded_a4_pages} หน้า` : '';
+        document.getElementById('reorderSummaryStats').textContent =
+            `จับคู่เรียงตามลำดับ Excel สำเร็จ ${sum.matched_count}/${sum.excel_targets} รายชื่อ (ย้ายลำดับ ${sum.order_changed_count} รายการ | รวม ${sum.total_output_pages} หน้า${a4Txt})`;
+        document.getElementById('btnDownloadReorderedPdf').href = data.reordered_pdf_url;
+
+        let alertHtml = '';
+        const miss = rep.missing_in_pdf || [];
+        const extra = rep.unmatched_in_pdf || [];
+        if (miss.length > 0) {
+            alertHtml += `<div class="alert alert-danger">
+                <strong><i class="bi bi-x-circle-fill me-1"></i> มีรายชื่อใน Excel แต่ไม่พบในไฟล์ PDF (${miss.length} รายชื่อ):</strong>
+                <ul class="mb-0 mt-2 small">${miss.map(m => `<li>ลำดับ Excel <strong>${escapeHtml(m.excel_seq)}</strong> (แถว ${m.excel_row}): <strong>${escapeHtml(m.name)}</strong> (${escapeHtml(m.cid)})</li>`).join('')}</ul>
+            </div>`;
+        }
+        if (extra.length > 0) {
+            const actionTxt = sum.keep_unmatched === 'append' ? 'ระบบเก็บไว้ต่อท้ายไฟล์ PDF ให้แล้ว' : 'ระบบตัดออกจากไฟล์ PDF ใหม่แล้ว';
+            alertHtml += `<div class="alert alert-warning">
+                <strong><i class="bi bi-exclamation-triangle-fill me-1"></i> พบหน้า PDF ส่วนเกินที่ไม่มีรายชื่อใน Excel (${extra.length} รายการ — ${actionTxt}):</strong>
+                <ul class="mb-0 mt-2 small">${extra.map(e => `<li>${escapeHtml(e.orig_label)}: <strong>${escapeHtml(e.name)}</strong> (${escapeHtml(e.cid)})</li>`).join('')}</ul>
+            </div>`;
+        }
+        if (!alertHtml) {
+            alertHtml = `<div class="alert alert-success"><i class="bi bi-check-circle-fill me-2"></i><strong>จับคู่ครบ 100% ทุกรายชื่อ!</strong> ไม่มีรายชื่อตกหล่นและไม่มีหน้าส่วนเกิน</div>`;
+        }
+        document.getElementById('reorderAlertsBox').innerHTML = alertHtml;
+
+        const tbody = document.getElementById('reorderMappingBody');
+        tbody.innerHTML = (rep.matched_items || []).map(it => {
+            const statusBadge = it.moved
+                ? '<span class="badge bg-info text-dark">ย้ายลำดับให้แล้ว</span>'
+                : '<span class="badge bg-success">ลำดับตรงเดิม</span>';
+            return `
+                <tr>
+                    <td class="text-center fw-bold">${escapeHtml(it.excel_seq)}</td>
+                    <td class="small">${escapeHtml(it.cid)}</td>
+                    <td class="fw-semibold">${escapeHtml(it.name)}</td>
+                    <td class="small text-muted">${escapeHtml(it.orig_label)} (ชุดเดิมที่ ${it.orig_pos})</td>
+                    <td class="text-center fw-bold text-primary">${escapeHtml(it.new_pages)}</td>
+                    <td class="text-center small">${escapeHtml(it.match_method)}</td>
+                    <td class="text-center">${statusBadge}</td>
+                </tr>
+            `;
+        }).join('');
+
+        resSec.classList.remove('d-none');
+        resSec.scrollIntoView({ behavior: 'smooth' });
+    };
+
+    try {
+        const initRes = await uploadWithXhr("{{ url_for('reorder_pdf_by_excel_api') }}", fd, bar, badge, stage, detail);
+        if (!initRes.success) {
+            btn.disabled = false;
+            loading.classList.add('d-none');
+            Swal.fire({ icon: 'error', title: 'เกิดข้อผิดพลาด', text: initRes.error || 'ไม่สามารถเริ่มจัดเรียงได้' });
+            return;
+        }
+        if (initRes.async) {
+            pollJobProgress(jobId, bar, badge, stage, detail, handleSuccess, (errMsg) => {
+                btn.disabled = false;
+                loading.classList.add('d-none');
+                Swal.fire({ icon: 'error', title: 'เกิดข้อผิดพลาด', text: errMsg });
+            });
+        } else {
+            handleSuccess(initRes);
+        }
+    } catch (err) {
+        btn.disabled = false;
+        loading.classList.add('d-none');
+        Swal.fire({ icon: 'error', title: 'เกิดข้อผิดพลาดในการเชื่อมต่อ', text: err.message });
+    }
+}
+</script>
+{% endblock %}

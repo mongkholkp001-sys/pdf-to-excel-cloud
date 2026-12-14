@@ -6,6 +6,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from collections import Counter
 import difflib
 import fitz  # PyMuPDF
+import json
 import os
 import re
 import subprocess
@@ -113,10 +114,11 @@ def ensure_tessdata():
     
     files = {
         'tha.traineddata': 'https://github.com/tesseract-ocr/tessdata_fast/raw/main/tha.traineddata',
+        'tha_best.traineddata': 'https://github.com/tesseract-ocr/tessdata_best/raw/main/tha.traineddata',
         'eng.traineddata': 'https://github.com/tesseract-ocr/tessdata_fast/raw/main/eng.traineddata'
     }
     
-    for fname in ['tha.traineddata', 'eng.traineddata']:
+    for fname in ['tha.traineddata', 'tha_best.traineddata', 'eng.traineddata']:
         src = None
         for candidate in [
             os.path.join(BASE_DIR, 'tessdata', fname),
@@ -184,7 +186,7 @@ MONTHS_REGEX = r'(?:มกราคม|กุมภาพันธ์|มีน�
 CID_PATTERN = r'(\d[-\s]?\d{4}[-\s]?\d{5}[-\s]?\d{2}[-\s]?\d)'
 HID_PATTERN = r'(\d{4}[-\s]?\d{6}[-\s]?\d)'
 DATE_PATTERN = rf'(\d{{1,2}}\s*{MONTHS_REGEX}\s+\d{{4}})'
-DATE_FLEX_PATTERN = rf'(\d{{1,2}})\s*(?:เดือน[\s\u0e30-\u0e4e]*)?({MONTHS_REGEX})\s*(?:พ\.?[\s\u0e30-\u0e4e]*ศ\.?\s*)?(\d{{4}})'
+DATE_FLEX_PATTERN = rf'(\d{{1,2}})\s*(?:เดือน[\s\u0e30-\u0e4e]*)?({MONTHS_REGEX})\s*(?:พ[\.,\s\u0e30-\u0e4e]*ศ[\.,\s]*)?(\d{{4}})\d?'
 
 KNOWN_TITLES = [
     'ว่าที่ ร.ต.หญิง', 'ว่าที่ ร.ท.หญิง', 'ว่าที่ ร.อ.หญิง',
@@ -214,6 +216,90 @@ KNOWN_TITLES = [
 ]
 
 
+_THAI_LOCATIONS_CACHE = None
+
+
+def _load_thai_locations():
+    """Loads official Thailand DOPA geography hierarchy (77 provinces, 930 districts, 7,436 subdistricts)."""
+    global _THAI_LOCATIONS_CACHE
+    if _THAI_LOCATIONS_CACHE is not None:
+        return _THAI_LOCATIONS_CACHE
+    loc_path = os.path.join(BASE_DIR, 'thai_locations.json')
+    try:
+        if os.path.exists(loc_path):
+            with open(loc_path, 'r', encoding='utf-8') as f:
+                _THAI_LOCATIONS_CACHE = json.load(f)
+                return _THAI_LOCATIONS_CACHE
+    except Exception:
+        pass
+    _THAI_LOCATIONS_CACHE = {}
+    return _THAI_LOCATIONS_CACHE
+
+
+def _thai_ocr_skeleton(s):
+    """Canonical key collapsing frequent Thai OCR confusions (ช/ซ, ุ/ู, ิ/ี, tone marks, ทำ/ท่า) for exact DOPA lookup."""
+    if not s:
+        return ''
+    k = s.strip()
+    k = k.replace('ซ', 'ช').replace('ู', 'ุ').replace('ี', 'ิ').replace('ื', 'ิ')
+    k = k.replace('ทำ', 'ทา').replace('ท่า', 'ทา').replace('นำ', 'นา').replace('น้ำ', 'นา')
+    k = re.sub(r'[่้๊๋์็ั]', '', k)
+    return k
+
+
+def _snap_to_official_list(raw_val, official_list, cutoff=0.66):
+    """Snaps an OCR Thai administrative name to the official DOPA list using exact, OCR-skeleton, and fuzzy matching."""
+    if not raw_val or not official_list:
+        return raw_val
+    v = raw_val.strip().rstrip('.,;:-')
+    if v in official_list:
+        return v
+    # 1. Exact match after collapsing common Thai OCR confusions (ช/ซ, ุ/ู, tone marks, ทำ/ท่า)
+    v_skel = _thai_ocr_skeleton(v)
+    skel_hits = [cand for cand in official_list if _thai_ocr_skeleton(cand) == v_skel]
+    if len(skel_hits) == 1:
+        return skel_hits[0]
+    if len(skel_hits) > 1:
+        best = difflib.get_close_matches(v, skel_hits, n=1, cutoff=0.5)
+        return best[0] if best else skel_hits[0]
+    # 2. Direct fuzzy match on original strings
+    direct = difflib.get_close_matches(v, official_list, n=1, cutoff=cutoff)
+    if direct:
+        return direct[0]
+    # 3. Fuzzy match on OCR-skeletons (catches combined ซ/ช + missing vowel/tone mark errors)
+    skel_map = {}
+    for cand in official_list:
+        skel_map.setdefault(_thai_ocr_skeleton(cand), cand)
+    skel_match = difflib.get_close_matches(v_skel, list(skel_map.keys()), n=1, cutoff=0.75)
+    if skel_match:
+        return skel_map[skel_match[0]]
+    return v
+
+
+def normalize_thai_location(subdistrict, district, province):
+    """
+    Validates & auto-corrects (subdistrict, district, province) against the official
+    77-province / 930-district / 7,436-subdistrict Thailand DOPA hierarchy.
+    """
+    tree = _load_thai_locations()
+    prov = normalize_province_name(province) if province else ''
+    dist = (district or '').strip().rstrip('.,;:-')
+    sub = (subdistrict or '').strip().rstrip('.,;:-')
+
+    if prov and prov in tree:
+        dist_map = tree[prov]
+        if dist:
+            dist = _snap_to_official_list(dist, list(dist_map.keys()), cutoff=0.65)
+        if dist and dist in dist_map and sub:
+            sub = _snap_to_official_list(sub, dist_map[dist], cutoff=0.62)
+        elif sub and not dist:
+            # Infer district if subdistrict uniquely identifies one in this province
+            hits = [(d_name, _snap_to_official_list(sub, subs, cutoff=0.82)) for d_name, subs in dist_map.items() if sub in subs]
+            if len(hits) == 1:
+                dist, sub = hits[0]
+    return sub, dist, prov
+
+
 def normalize_province_name(prov_str):
     """Snap an OCR province string to one of Thailand's official 77 provinces."""
     if not prov_str:
@@ -239,6 +325,7 @@ def clean_thai_text(text):
     text = text.replace('ํา', 'ำ')
     # Common OCR corrections
     text = text.replace('ชือ', 'ชื่อ').replace('ซื่อ', 'ชื่อ').replace('ซือ', 'ชื่อ').replace('ชื่่อ', 'ชื่อ')
+    text = text.replace('กันขายน', 'กันยายน').replace('กุมภาพันธ ', 'กุมภาพันธ์ ')
     text = text.replace('ซาย', 'ชาย')
     text = text.replace('น่าอ้อย', 'น้ำอ้อย')
     text = text.replace('ท้องถิน', 'ท้องถิ่น').replace('ท้องถัน', 'ท้องถิ่น').replace('ท้องถืน', 'ท้องถิ่น')
@@ -514,13 +601,13 @@ def sanitize_house_and_address_line(al):
     if not al:
         return ''
     s = al.strip()
-    # Strip Certified-form field label 'ที่อยู่' / 'ทีอยู่' / 'ทือยู่' at start of line
-    s = re.sub(r'^(?:ที่อยู่|ทีอยู่|ทือยู่|ที่อยู|ทีอยู|ทอยู่)[\s:\.]*', '', s).strip()
+    # Strip Certified-form field label 'ที่อยู่' / 'ทีอยู่' / 'ทิอยู่' / 'ทือยู่' at start of line
+    s = re.sub(r'^(?:ที่อยู่|ทีอยู่|ทิอยู่|ทือยู่|ที่อยู|ทีอยู|ทิอยู|ทอยู่)[\s:\.]*', '', s).strip()
     # Strip trailing OCR speckle/punctuation noise (e.g. ' . ”', ' -', ' |', ' :')
     s = re.sub(r'[\s\.,;:\-\'\"”’\|`~]+$', '', s).strip()
     # Replace pipe / exclamation / percent between leading house number digits with slash '/'
     s = re.sub(r'^(\d+)\s*[!|%]\s*(\d+)', r'\1/\2', s)
-    s = re.sub(r'^(\d+)/[!|](\d+)', r'\1/1\2', s)
+    s = re.sub(r'^(\d+)/[!|](\d+)', r'\1/\2', s)
     # Translate Thai digits to Arabic digits when inside house numbers or Moo
     s = re.sub(r'^([0-9๐-๙/!|%@ๆฯ\.]+)', lambda m: m.group(1).translate(THAI_DIGIT_TRANS), s)
     # Fix punctuation/hyphens around หมู่ (e.g. '-หมู่ 4', 'หมู่.10', 'หมู่:5', "หมู่'9")
@@ -636,6 +723,12 @@ def parse_address_components(address_str):
         res['province'] = prov
     elif 'กรุงเทพ' in s:
         res['province'] = 'กรุงเทพมหานคร'
+
+    # Official Thailand DOPA hierarchy validation (77 provinces -> 930 districts -> 7,436 subdistricts)
+    sub_v, dist_v, prov_v = normalize_thai_location(res['subdistrict'], res['district'], res['province'])
+    res['subdistrict'] = sub_v
+    res['district'] = dist_v
+    res['province'] = prov_v
         
     return res
 
@@ -655,9 +748,21 @@ def parse_single_parent_line(line):
                 break
 
     work = line.strip()
-    # 0. Strip Certified-form field labels ('มารดาชื่อ', 'บิดาชื่อ', 'บิดาชซื่อ', 'สัญชาติ', 'เลขประจำตัวประชาชน')
-    work = re.sub(r'^(?:มารดา|มารคา|บิดา|บดา|บิตา)[\s\.]*(?:[ชซ]*(?:ชื่อ|ชือ|ซื่อ|ซื้อ|ชื้อ|ซีอ|ซอ|ชอ))?[\s:\.]*', '', work)
+    # 0. Strip Certified-form field labels ('มารดาชื่อ', 'บิดาชื่อ', 'บิดาชซื่อ', 'มารดาช้อ', 'ซีือ', 'สัญชาติ', 'เลขประจำตัวประชาชน')
+    work = re.sub(r'^(?:มารดา|มารคา|บิดา|บดา|บิตา)[\s\.]*(?:[ชซ]*(?:ชื่อ|ชือ|ซื่อ|ซื้อ|ชื้อ|ช้อ|ซ้อ|ซีือ|ซีอ|ซอ|ชอ))?[\s:\.]*', '', work)
+    work = re.sub(r'^[ชซ]+(?:ชื่อ|ชือ|ซื่อ|ซื้อ|ชื้อ|ช้อ|ซ้อ|ซีือ|ซีอ|ซอ|ชอ)[\s:\.]*', '', work)
     work = re.sub(r'(?:เลขประจำตัวประชาชน|สัญชาติ|สัญซาติ|สญชาต)', ' ', work)
+    # Restore common dot-dropped police/military rank prefixes (e.g. 'สตท.ผดุง' -> 'ส.ต.ท.ผดุง')
+    for raw_rk, clean_rk in [
+        ('จสต.', 'จ.ส.ต.'), ('จสท.', 'จ.ส.ท.'), ('จสอ.', 'จ.ส.อ.'),
+        ('สตต.', 'ส.ต.ต.'), ('สตท.', 'ส.ต.ท.'), ('สตอ.', 'ส.ต.อ.'),
+        ('รตต.', 'ร.ต.ต.'), ('รตท.', 'ร.ต.ท.'), ('รตอ.', 'ร.ต.อ.'),
+        ('พตต.', 'พ.ต.ต.'), ('พตท.', 'พ.ต.ท.'), ('พตอ.', 'พ.ต.อ.'),
+        ('ดต.', 'ด.ต.'), ('สต.', 'ส.ต.'), ('รต.', 'ร.ต.'), ('พต.', 'พ.ต.'),
+    ]:
+        if work.startswith(raw_rk):
+            work = clean_rk + work[len(raw_rk):]
+            break
     # 1. Remove 13-digit CID if present
     work = re.sub(r'\d[\d\s\-=!lI]{11,18}\d', ' ', work)
     # 2. Remove nationality ONLY at the right end of the line (never inside the parent's name like 'ลาวัลย์' or 'มั้ง')
@@ -1048,24 +1153,40 @@ def parse_civil_lines(raw_lines, page_num=1):
             if (nxt.startswith(('จ.', 'จังหวัด', 'กรุงเทพ')) and 'จ.' not in raw_addr and 'จังหวัด' not in raw_addr and 'กรุงเทพ' not in raw_addr):
                 raw_addr = raw_addr + ' ' + nxt
         al = sanitize_house_and_address_line(raw_addr)
-        rec['address'] = al
+        # Capture raw subdistrict/district before DOPA snapping so we can also repair `al` cleanly
+        m_raw_sub = re.search(r'(?:^|\s)(ต\.|ตำบล|แขวง)\s*([^\s/]+)', al)
+        raw_sub_tok = m_raw_sub.group(2).rstrip('.,:-') if m_raw_sub else ''
+        raw_dist_search = al[m_raw_sub.end():] if m_raw_sub else al
+        m_raw_dist = re.search(r'(?:^|\s)(อ\.|อำเภอ|เขต)\s*([^\s/]+)', raw_dist_search)
+        raw_dist_tok = m_raw_dist.group(2).rstrip('.,:-') if m_raw_dist else ''
+
         comp = parse_address_components(al)
+        # Propagate official DOPA-verified subdistrict & district spellings back into full address line
+        if raw_sub_tok and comp.get('subdistrict') and raw_sub_tok != comp['subdistrict']:
+            al = al.replace(f"{m_raw_sub.group(1)}{raw_sub_tok}", f"{m_raw_sub.group(1)}{comp['subdistrict']}", 1)
+            al = al.replace(f"{m_raw_sub.group(1)} {raw_sub_tok}", f"{m_raw_sub.group(1)} {comp['subdistrict']}", 1)
+        if raw_dist_tok and comp.get('district') and raw_dist_tok != comp['district']:
+            al = al.replace(f"{m_raw_dist.group(1)}{raw_dist_tok}", f"{m_raw_dist.group(1)}{comp['district']}", 1)
+            al = al.replace(f"{m_raw_dist.group(1)} {raw_dist_tok}", f"{m_raw_dist.group(1)} {comp['district']}", 1)
+        rec['address'] = al
         rec.update(comp)
 
-        # Cross-check district and reg_office
-        if rec['reg_office'] and rec['reg_office'].startswith('อำเภอ'):
-            reg_dist = rec['reg_office'][len('อำเภอ'):].strip()
-            if not rec['district'] and reg_dist:
-                rec['district'] = reg_dist
-            elif rec['district'] and reg_dist and rec['district'] != reg_dist:
-                # If reg_office had a missing tone mark (e.g. 'สามงาม' vs 'สามง่าม'), sync to the one with tone mark
-                tones_d = len(re.findall(r'[่้๊๋์]', rec['district']))
-                tones_r = len(re.findall(r'[่้๊๋์]', reg_dist))
-                if tones_d > tones_r:
-                    rec['reg_office'] = f"อำเภอ{rec['district']}"
-                elif tones_r > tones_d:
-                    rec['address'] = rec['address'].replace(f"อ.{rec['district']}", f"อ.{reg_dist}")
-                    rec['district'] = reg_dist
+        # Cross-check & DOPA-verify reg_office against verified district/province
+        if rec['reg_office']:
+            if rec['reg_office'].startswith('อำเภอ') and rec['district']:
+                reg_dist = rec['reg_office'][len('อำเภอ'):].strip()
+                if reg_dist and reg_dist != rec['district']:
+                    _, snapped_rd, _ = normalize_thai_location('', reg_dist, rec['province'])
+                    if snapped_rd == rec['district'] or _thai_ocr_skeleton(reg_dist) == _thai_ocr_skeleton(rec['district']):
+                        rec['reg_office'] = f"อำเภอ{rec['district']}"
+            elif rec['reg_office'].startswith('ท้องถิ่นเขต') and rec['district']:
+                reg_khet = rec['reg_office'][len('ท้องถิ่นเขต'):].strip()
+                if reg_khet and reg_khet != rec['district']:
+                    _, snapped_rk, _ = normalize_thai_location('', reg_khet, rec['province'] or 'กรุงเทพมหานคร')
+                    if snapped_rk == rec['district'] or _thai_ocr_skeleton(reg_khet) == _thai_ocr_skeleton(rec['district']):
+                        rec['reg_office'] = f"ท้องถิ่นเขต{rec['district']}"
+            elif rec['province'] and 'สมูทร' in rec['reg_office']:
+                rec['reg_office'] = rec['reg_office'].replace('สมูทร', 'สมุทร')
         elif not rec['reg_office'] and rec['district']:
             if rec['province'] == 'กรุงเทพมหานคร':
                 rec['reg_office'] = f"ท้องถิ่นเขต{rec['district']}"
@@ -1104,11 +1225,13 @@ def _select_adaptive_lut(hist, total_pixels):
     return _LUT_STANDARD, 'STANDARD'
 
 
-def _prepare_civil_page_for_ocr(page, dpi=220, lut=None, rotate180=False, return_profile=False):
+def _prepare_civil_page_for_ocr(page, dpi=260, lut=None, rotate180=False, return_profile=False):
     """
     On the main thread (PyMuPDF thread-safe):
     1. Checks if page has native digital text. If so, returns ('text', native_text).
-    2. Otherwise renders the active body region in grayscale at `dpi=220` (supporting 180° upside-down pages).
+    2. Renders the active body region at `dpi=260` (supporting 180° upside-down pages).
+       Auto-detects color pink/magenta security paper (Certified ท.ร.14/1) and extracts the Red channel
+       so pink Garuda watermarks vanish to pure white while preserving thin Thai vowel/tone strokes!
     3. Checks if page is blank (ink_pixels < 400 below gray 215). If blank, returns ('blank', None).
     4. Applies automatic 3-tier Adaptive LUT (or caller-specified `lut`).
     """
@@ -1121,8 +1244,21 @@ def _prepare_civil_page_for_ocr(page, dpi=220, lut=None, rotate180=False, return
         clip_rect = fitz.Rect(15, max(rect.height - 710, 70), max(rect.width - 20, 200), max(rect.height - 80, 200))
     else:
         clip_rect = fitz.Rect(20, 80, max(rect.width - 15, 200), min(rect.height - 70, 710))
-    pix = page.get_pixmap(dpi=dpi, colorspace=fitz.csGRAY, clip=clip_rect)
-    img = Image.frombytes("L", [pix.width, pix.height], pix.samples)
+
+    # Render in RGB first at low cost to detect pink/magenta Certified security paper; extract Red channel if pinkish
+    pix_rgb = page.get_pixmap(dpi=dpi, colorspace=fitz.csRGB, clip=clip_rect)
+    img_rgb = Image.frombytes("RGB", [pix_rgb.width, pix_rgb.height], pix_rgb.samples)
+    r_ch, g_ch, b_ch = img_rgb.split()
+    # Quick subsample check for pink/magenta tint (R significantly higher than G)
+    r_small = r_ch.resize((64, 64))
+    g_small = g_ch.resize((64, 64))
+    rg_diff = sum(max(0, rv - gv) for rv, gv in zip(r_small.getdata(), g_small.getdata())) / (64 * 64)
+    if rg_diff > 2.5:
+        img = r_ch
+    else:
+        img = img_rgb.convert("L")
+    del img_rgb, r_ch, g_ch, b_ch
+
     if rotate180:
         img = img.rotate(180)
     hist = img.histogram()
@@ -1134,17 +1270,18 @@ def _prepare_civil_page_for_ocr(page, dpi=220, lut=None, rotate180=False, return
     if lut is not None:
         active_lut, profile = lut, 'CUSTOM'
     else:
-        active_lut, profile = _select_adaptive_lut(hist, pix.width * pix.height)
+        active_lut, profile = _select_adaptive_lut(hist, pix_rgb.width * pix_rgb.height)
 
     img_clean = img.point(active_lut)
     return ('image', img_clean, profile) if return_profile else ('image', img_clean)
 
 
-def _ocr_pil_image_tha(img_clean):
-    """Runs single-pass Thai OCR on a contrast-enhanced PIL image."""
+def _ocr_pil_image_tha(img_clean, use_best=False):
+    """Runs single-pass Thai OCR on a contrast-enhanced PIL image (fast model default; float32 best model on recovery)."""
+    lang_code = 'tha_best' if (use_best and os.path.exists(os.path.join(BASE_DIR, 'tessdata', 'tha_best.traineddata'))) else 'tha'
     txt = pytesseract.image_to_string(
         img_clean,
-        lang='tha',
+        lang=lang_code,
         config=f'--tessdata-dir {TESSDATA_DIR} --psm 6'
     )
     return txt
@@ -1210,11 +1347,15 @@ def _merge_civil_records(base, alt):
             if not bv or bv == '-' or (not is_valid_thai_cid(bv) and is_valid_thai_cid(av)):
                 base[pk] = av
 
-    # Fill any other empty or '-' fields
+    # Fill any other empty, '-', or stray-label fields
+    bad_parent_labels = ('ชื่อ', 'ชชื่อ', 'ชซื้อ', 'ชซีอ', 'มารดา', 'บิดา')
     for k, v in alt.items():
         if k in ('no', 'cid', 'hid', 'mother_cid', 'father_cid'):
             continue
-        if (not base.get(k) or base.get(k) == '-') and v and v != '-':
+        cur = base.get(k)
+        is_bad_cur = (not cur or cur == '-' or (k in ('mother_name', 'father_name') and cur in bad_parent_labels))
+        is_good_alt = (v and v != '-' and not (k in ('mother_name', 'father_name') and v in bad_parent_labels))
+        if is_bad_cur and is_good_alt:
             base[k] = v
     return base
 
@@ -1228,6 +1369,9 @@ def _needs_recovery(rec):
         return True
     if not rec.get('full_name') or not rec.get('dob') or not rec.get('address') or not rec.get('mother_name') or not rec.get('father_name'):
         return True
+    bad_parent_labels = ('ชื่อ', 'ชชื่อ', 'ชซื้อ', 'ชซีอ', 'ซีือ', 'มารดา', 'บิดา')
+    if rec.get('mother_name') in bad_parent_labels or rec.get('father_name') in bad_parent_labels:
+        return True
     return False
 
 
@@ -1235,32 +1379,32 @@ def _recover_civil_page(page, page_num, rec, primary_profile='STANDARD'):
     """
     Smart recovery pipeline for a non-blank page:
     1. Auto-detects & rotates 180° upside-down scans when primary pass got no valid record.
-    2. Re-OCRs at 250 DPI with a complementary LUT if key fields are missing or CID/HID checksum fails.
+    2. Re-OCRs at 280 DPI with `tha_best` (7.6 MB float32 model) + complementary LUT if any key field is missing or CID/HID checksum fails.
     3. Runs targeted 280 DPI numeric strip OCR if CID or HID is still missing/invalid.
     """
     rotated = False
     # Step 1: Upside-down 180° auto-detection
     if rec is None or (not rec.get('cid') and not rec.get('full_name') and not rec.get('address')):
-        mode_r, img_r, prof_r = _prepare_civil_page_for_ocr(page, dpi=220, lut=None, rotate180=True, return_profile=True)
+        mode_r, img_r, prof_r = _prepare_civil_page_for_ocr(page, dpi=230, lut=None, rotate180=True, return_profile=True)
         if mode_r == 'image':
-            txt_r = _ocr_pil_image_tha(img_r)
+            txt_r = _ocr_pil_image_tha(img_r, use_best=False)
             rec_r = parse_civil_lines(txt_r.splitlines(), page_num=page_num)
             if rec_r and (rec_r.get('cid') or rec_r.get('full_name') or rec_r.get('address')):
                 rec = rec_r
                 rotated = True
                 primary_profile = prof_r
 
-    # Step 2: Alternate-LUT recovery at 250 DPI if still incomplete or checksum invalid
+    # Step 2: High-accuracy `tha_best` recovery at 280 DPI if still incomplete or checksum invalid
     if _needs_recovery(rec):
         if primary_profile == 'WATERMARK':
-            rec_lut = _LUT_WATERMARK_STRICT
+            rec_lut = _LUT_STANDARD
         elif primary_profile == 'STANDARD':
             rec_lut = _LUT_WATERMARK
         else:
             rec_lut = _LUT_RECOVERY
-        mode2, payload2 = _prepare_civil_page_for_ocr(page, dpi=250, lut=rec_lut, rotate180=rotated)
+        mode2, payload2 = _prepare_civil_page_for_ocr(page, dpi=280, lut=rec_lut, rotate180=rotated)
         if mode2 == 'image':
-            txt2 = _ocr_pil_image_tha(payload2)
+            txt2 = _ocr_pil_image_tha(payload2, use_best=True)
             rec2 = parse_civil_lines(txt2.splitlines(), page_num=page_num)
             rec = _merge_civil_records(rec, rec2)
 
@@ -1279,7 +1423,7 @@ def _recover_civil_page(page, page_num, rec, primary_profile='STANDARD'):
 
 
 def extract_page_data(page, page_num):
-    mode, payload, profile = _prepare_civil_page_for_ocr(page, dpi=220, lut=None, return_profile=True)
+    mode, payload, profile = _prepare_civil_page_for_ocr(page, dpi=230, lut=None, return_profile=True)
     if mode == 'blank':
         return None
     if mode == 'text':
@@ -1506,7 +1650,7 @@ def extract_pdf_data(pdf_path, progress_callback=None, doc_type='uncertified', a
                 batch_tasks = []
                 for idx in range(b_start, b_end):
                     page = doc[idx]
-                    mode, payload = _prepare_civil_page_for_ocr(page, dpi=220, lut=None)
+                    mode, payload = _prepare_civil_page_for_ocr(page, dpi=230, lut=None)
                     if mode == 'blank':
                         page_results[idx] = None
                         done_count += 1
@@ -1569,7 +1713,7 @@ def extract_pdf_data(pdf_path, progress_callback=None, doc_type='uncertified', a
 
             for idx in range(batch_start, batch_end):
                 page = doc[idx]
-                mode, payload, profile = _prepare_civil_page_for_ocr(page, dpi=220, lut=None, return_profile=True)
+                mode, payload, profile = _prepare_civil_page_for_ocr(page, dpi=230, lut=None, return_profile=True)
                 batch_profiles[idx] = profile
                 if mode == 'blank':
                     page_results[idx] = None

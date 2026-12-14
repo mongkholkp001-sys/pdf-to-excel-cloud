@@ -18,6 +18,7 @@ import database
 import extractor
 import land_extractor
 import excel_exporter
+import verifier
 import hardware_id
 
 # Allow large multi-file uploads (e.g. 1,675+ Land PDFs in one request without HTTP 413)
@@ -319,6 +320,185 @@ def pdf_merger():
         flash('บัญชีของคุณไม่มีสิทธิ์ใช้งานระบบแปลงและรวมไฟล์ที่ดิน (ได้รับสิทธิ์เฉพาะระบบแปลง ท.ร.14/1)', 'warning')
         return redirect(url_for('dashboard', type='uncertified'))
     return render_template('pdf_merger.html')
+
+@app.route('/verify')
+@login_required
+def verify_page():
+    return render_template('verify.html')
+
+@app.route('/api/verify-excel-pdf', methods=['POST'])
+@login_required
+def verify_excel_pdf_api():
+    pdf_files = request.files.getlist('pdf_files')
+    excel_file = request.files.get('excel_file')
+    if not pdf_files or all(f.filename == '' for f in pdf_files):
+        return jsonify({'success': False, 'error': 'กรุณาเลือกไฟล์ PDF ต้นฉบับอย่างน้อย 1 ไฟล์'}), 400
+    if not excel_file or not excel_file.filename:
+        return jsonify({'success': False, 'error': 'กรุณาเลือกไฟล์ Excel (.xlsx) ที่ต้องการตรวจสอบ'}), 400
+
+    doc_type = request.form.get('doc_type', 'auto').strip()
+    job_id = request.form.get('job_id', '').strip()
+    unique_prefix = datetime.now().strftime('%Y%m%d_%H%M%S_') + uuid.uuid4().hex[:6]
+
+    saved_pdfs = []
+    orig_names_map = {}
+    for idx, f in enumerate(pdf_files):
+        if f and f.filename and f.filename.lower().endswith('.pdf'):
+            clean_n = secure_filename(f.filename) or f'verify_{idx+1}.pdf'
+            sp = os.path.join(UPLOAD_FOLDER, f"vpdf_{unique_prefix}_{idx+1}_{clean_n}")
+            f.save(sp)
+            saved_pdfs.append(sp)
+            orig_names_map[sp] = f.filename
+
+    if not saved_pdfs:
+        return jsonify({'success': False, 'error': 'ไม่พบไฟล์ .pdf ที่ถูกต้อง'}), 400
+
+    clean_xls = secure_filename(excel_file.filename) or 'check.xlsx'
+    xls_path = os.path.join(UPLOAD_FOLDER, f"vxls_{unique_prefix}_{clean_xls}")
+    excel_file.save(xls_path)
+
+    report_excel_name = f"Verify_Report_{unique_prefix}.xlsx"
+    report_excel_path = os.path.join(OUTPUT_FOLDER, report_excel_name)
+    report_excel_url = url_for('download_file', filename=report_excel_name)
+
+    if job_id:
+        _set_job_progress(job_id, {
+            'progress': 12,
+            'message': f'รับไฟล์ PDF {len(saved_pdfs)} ไฟล์ + Excel เรียบร้อย กำลังเริ่มตรวจสอบ...',
+            'done': False
+        })
+
+    def _on_prog(cur, tot, msg=''):
+        if job_id:
+            pct = min(98, max(12, int((cur / max(tot, 1)) * 100)))
+            _set_job_progress(job_id, {
+                'progress': pct,
+                'message': msg or f'กำลังตรวจสอบความถูกต้อง ({pct}%)...',
+                'done': False
+            })
+
+    def _run_verify():
+        try:
+            rep = verifier.verify_excel_against_pdf(
+                saved_pdfs,
+                xls_path,
+                doc_type=doc_type,
+                orig_names_map=orig_names_map,
+                progress_callback=_on_prog,
+                report_xlsx_path=report_excel_path,
+            )
+            payload = {
+                'success': True,
+                'report': rep,
+                'report_excel_url': report_excel_url,
+            }
+            if job_id:
+                _set_job_progress(job_id, {
+                    'progress': 100,
+                    'message': 'ตรวจสอบความถูกต้องเสร็จสมบูรณ์!',
+                    'done': True,
+                    'result': payload
+                })
+        except Exception as e:
+            if job_id:
+                _set_job_progress(job_id, {
+                    'progress': 100,
+                    'message': f'เกิดข้อผิดพลาด: {str(e)}',
+                    'error': str(e),
+                    'done': True
+                })
+
+    threading.Thread(target=_run_verify, daemon=True).start()
+    return jsonify({'success': True, 'async': True, 'job_id': job_id})
+
+@app.route('/api/reorder-pdf-by-excel', methods=['POST'])
+@login_required
+def reorder_pdf_by_excel_api():
+    pdf_files = request.files.getlist('pdf_files')
+    excel_file = request.files.get('excel_file')
+    if not excel_file or not excel_file.filename:
+        return jsonify({'success': False, 'error': 'กรุณาเลือกไฟล์ Excel (.xlsx) ที่ต้องการยึดลำดับ'}), 400
+    if not pdf_files or all(f.filename == '' for f in pdf_files):
+        return jsonify({'success': False, 'error': 'กรุณาเลือกไฟล์ PDF อย่างน้อย 1 ไฟล์'}), 400
+
+    doc_type = request.form.get('doc_type', 'auto').strip()
+    pad_to_a4 = request.form.get('pad_to_a4', '1').strip() != '0'
+    keep_unmatched = request.form.get('keep_unmatched', 'append').strip()
+    job_id = request.form.get('job_id', '').strip()
+    unique_prefix = datetime.now().strftime('%Y%m%d_%H%M%S_') + uuid.uuid4().hex[:6]
+
+    saved_pdfs = []
+    orig_names_map = {}
+    for idx, f in enumerate(pdf_files):
+        if f and f.filename and f.filename.lower().endswith('.pdf'):
+            clean_n = secure_filename(f.filename) or f'src_{idx+1}.pdf'
+            sp = os.path.join(UPLOAD_FOLDER, f"rpdf_{unique_prefix}_{idx+1}_{clean_n}")
+            f.save(sp)
+            saved_pdfs.append(sp)
+            orig_names_map[sp] = f.filename
+
+    if not saved_pdfs:
+        return jsonify({'success': False, 'error': 'ไม่พบไฟล์ .pdf ที่ถูกต้อง'}), 400
+
+    clean_xls = secure_filename(excel_file.filename) or 'order.xlsx'
+    xls_path = os.path.join(UPLOAD_FOLDER, f"rxls_{unique_prefix}_{clean_xls}")
+    excel_file.save(xls_path)
+
+    out_pdf_name = f"Reordered_By_Excel_{unique_prefix}.pdf"
+    out_pdf_path = os.path.join(OUTPUT_FOLDER, out_pdf_name)
+    out_pdf_url = url_for('download_file', filename=out_pdf_name)
+
+    if job_id:
+        _set_job_progress(job_id, {
+            'progress': 12,
+            'message': f'รับไฟล์ Excel + PDF {len(saved_pdfs)} ไฟล์เรียบร้อย กำลังเริ่มจัดเรียงลำดับ...',
+            'done': False
+        })
+
+    def _on_prog(cur, tot, msg=''):
+        if job_id:
+            pct = min(98, max(12, int((cur / max(tot, 1)) * 100)))
+            _set_job_progress(job_id, {
+                'progress': pct,
+                'message': msg or f'กำลังจัดเรียงไฟล์ PDF ({pct}%)...',
+                'done': False
+            })
+
+    def _run_reorder():
+        try:
+            rep = verifier.reorder_pdf_by_excel(
+                xls_path,
+                saved_pdfs,
+                out_pdf_path,
+                doc_type=doc_type,
+                orig_names_map=orig_names_map,
+                pad_to_a4=pad_to_a4,
+                keep_unmatched=keep_unmatched,
+                progress_callback=_on_prog,
+            )
+            payload = {
+                'success': True,
+                'report': rep,
+                'reordered_pdf_url': out_pdf_url,
+            }
+            if job_id:
+                _set_job_progress(job_id, {
+                    'progress': 100,
+                    'message': 'จัดเรียงไฟล์ PDF ตามลำดับ Excel เสร็จสมบูรณ์!',
+                    'done': True,
+                    'result': payload
+                })
+        except Exception as e:
+            if job_id:
+                _set_job_progress(job_id, {
+                    'progress': 100,
+                    'message': f'เกิดข้อผิดพลาด: {str(e)}',
+                    'error': str(e),
+                    'done': True
+                })
+
+    threading.Thread(target=_run_reorder, daemon=True).start()
+    return jsonify({'success': True, 'async': True, 'job_id': job_id})
 
 @app.route('/api/merge-land-pdf', methods=['POST'])
 @login_required
