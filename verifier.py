@@ -502,7 +502,7 @@ def verify_excel_against_pdf(pdf_paths, excel_path, doc_type='auto', orig_names_
                 elif (not ex_pc or ex_pc == '-') and pdf_pc and pdf_pc != '-' and extractor.is_valid_thai_cid(pdf_pc):
                     _add_issue('warning', seq, erow, pdf_pg_lbl, cid, name, f'เลขบัตร{role_lbl}', ex_pc, pdf_pc, f'ใน Excel ไม่มีเลขบัตร{role_lbl} แต่ใน PDF พบ "{pdf_pc}"')
 
-            # 7. Check Address + Official Thailand DOPA 7,436-subdistrict validation
+            # 7. Check Address + House Number cross-check + Official Thailand DOPA 7,436-subdistrict validation
             addr = er['address']
             pdf_addr = matched_pdf.get('address', '') if matched_pdf else ''
             if not addr or addr == '-':
@@ -510,6 +510,20 @@ def verify_excel_against_pdf(pdf_paths, excel_path, doc_type='auto', orig_names_
             else:
                 if addr.startswith(('ที่อยู่', 'ทีอยู่', 'ทิอยู่', 'ทือยู่')):
                     _add_issue('error', seq, erow, pdf_pg_lbl, cid, name, 'ที่อยู่ตามทะเบียนบ้าน', addr, pdf_addr, 'ที่อยู่มีคำว่า "ที่อยู่" ติดนำหน้าอยู่')
+
+                # Cross-check house number & Moo directly against PDF (catches 221116 vs 221/16, 94444 vs 944/4, etc.!)
+                ex_comp = extractor.parse_address_components(addr)
+                ex_no = ex_comp.get('addr_no', '')
+                pdf_no = (matched_pdf.get('addr_no', '') if matched_pdf else '')
+                if pdf_no and ex_no and ex_no != pdf_no:
+                    _add_issue('error', seq, erow, pdf_pg_lbl, cid, name, 'บ้านเลขที่ (ในที่อยู่)', ex_no, pdf_no, f'บ้านเลขที่ใน Excel ("{ex_no}") ไม่ตรงกับใน PDF ("{pdf_no}") — อาจตกเครื่องหมาย /')
+                elif not pdf_no and re.fullmatch(r'\d{5,}', ex_no or ''):
+                    _add_issue('warning', seq, erow, pdf_pg_lbl, cid, name, 'บ้านเลขที่ (ในที่อยู่)', ex_no, 'ตรวจสอบเครื่องหมาย /', f'บ้านเลขที่มี {len(ex_no)} หลักติดกันโดยไม่มีเครื่องหมาย / กรุณาตรวจสอบกับต้นฉบับ')
+
+                ex_moo = ex_comp.get('moo', '-')
+                pdf_moo = (matched_pdf.get('moo', '-') if matched_pdf else '-')
+                if pdf_moo and pdf_moo != '-' and ex_moo != pdf_moo:
+                    _add_issue('warning', seq, erow, pdf_pg_lbl, cid, name, 'หมู่ที่ (ในที่อยู่)', ex_moo, pdf_moo, f'หมู่ที่ใน Excel ("{ex_moo}") ไม่ตรงกับใน PDF ("{pdf_moo}")')
                 # Parse raw components WITHOUT snapping to detect typos in Excel's address!
                 raw_sub_m = re.search(r'(?:^|\s)(?:ต\.|ตำบล|แขวง)\s*([^\s/]+)', addr)
                 raw_sub = raw_sub_m.group(1).rstrip('.,:-') if raw_sub_m else ''

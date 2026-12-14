@@ -1324,6 +1324,106 @@ def _ocr_cid_hid_strip(page, rotate180=False):
     return best_cid, best_hid
 
 
+def _ocr_parent_cids_strip(page, rotate180=False):
+    """
+    Targeted 300 DPI numeric OCR on the parent CID region (y=265..375, x=170..405)
+    whenever mother_cid or father_cid fails official Thai Mod-11 checksum.
+    Returns (mother_cid_cand, father_cid_cand).
+    """
+    rect = page.rect
+    if rotate180:
+        clip_rect = fitz.Rect(max(rect.width - 405, 40), max(rect.height - 375, 50), max(rect.width - 170, 220), max(rect.height - 265, 120))
+    else:
+        clip_rect = fitz.Rect(170, 265, min(405, rect.width - 20), min(375, rect.height - 50))
+    pix = page.get_pixmap(dpi=300, colorspace=fitz.csGRAY, clip=clip_rect)
+    img = Image.frombytes("L", [pix.width, pix.height], pix.samples)
+    if rotate180:
+        img = img.rotate(180)
+
+    for try_lut in (_LUT_STANDARD, _LUT_WATERMARK, _LUT_FAINT):
+        img_c = img.point(try_lut)
+        txt = pytesseract.image_to_string(
+            img_c,
+            lang='eng',
+            config=f'--tessdata-dir {TESSDATA_DIR} --psm 6 -c tessedit_char_whitelist=0123456789-'
+        )
+        lines = [ln.strip() for ln in txt.splitlines() if ln.strip()]
+        valid_cids = []
+        for ln in lines:
+            c = extract_cid_from_str(ln)
+            if c and is_valid_thai_cid(c):
+                valid_cids.append((ln, c))
+        if valid_cids:
+            # Map top line -> mother, bottom line -> father (or match closest by first 9 digits)
+            return [c for _, c in valid_cids]
+    return []
+
+
+def _ocr_house_number_strip(page, current_addr_no='', rotate180=False):
+    """
+    Targeted 300 DPI `tha+eng` OCR on the address band (y=335..430) whenever `addr_no`
+    has 4+ consecutive digits without '/' (catches '/' misread as '1' or '4' e.g. 221116 -> 221/16,
+    94444 -> 944/4, 79172 -> 79/72, 1791277 -> 17/277, 2711217 -> 271/217, 111127 -> 111/127)
+    while preserving genuine 4-digit house numbers like 9849!
+    """
+    rect = page.rect
+    if rotate180:
+        clip_rect = fitz.Rect(15, max(rect.height - 430, 50), max(rect.width - 20, 200), max(rect.height - 335, 120))
+    else:
+        clip_rect = fitz.Rect(20, 335, max(rect.width - 15, 200), min(430, rect.height - 50))
+    pix = page.get_pixmap(dpi=300, colorspace=fitz.csGRAY, clip=clip_rect)
+    img = Image.frombytes("L", [pix.width, pix.height], pix.samples)
+    if rotate180:
+        img = img.rotate(180)
+
+    for try_lut in (_LUT_STANDARD, _LUT_WATERMARK):
+        img_c = img.point(try_lut)
+        txt = pytesseract.image_to_string(
+            img_c,
+            lang='tha+eng',
+            config=f'--tessdata-dir {TESSDATA_DIR} --psm 6'
+        )
+        for ln in txt.splitlines():
+            ln_s = clean_thai_text(ln)
+            if not ln_s:
+                continue
+            if any(k in ln_s for k in ('หมู่', 'ถนน', 'ซอย', 'ตรอก', 'ต.', 'ตำบล', 'แขวง', 'อ.', 'เขต', 'จ.')):
+                # Strip leading Certified label or Latin misread of 'ที่อยู่' (e.g. 'nal', 'nag', 'nat]')
+                ln_s = re.sub(r'^(?:ที่อยู่|ทีอยู่|ทิอยู่|ทือยู่|ที่อยู|ทีอยู|ทิอยู|ทอยู่|[A-Za-z\[\]\(\)\.,:;\-]+)[\s:\.]*', '', ln_s).strip()
+                ln_s = sanitize_house_and_address_line(ln_s)
+                m_no = re.match(r'^(?:ทะเบียนบ้านกลาง\s+)?(\d+(?:/\d+)?)(?=\s|$)', ln_s)
+                if m_no:
+                    cand = m_no.group(1)
+                    if '/' in cand:
+                        return cand
+                    # If no slash found at 300 DPI tha+eng too, genuine non-slash number (e.g. 9849)
+                    if cand == current_addr_no:
+                        return cand
+    return ''
+
+
+def _has_suspicious_house_no(rec):
+    if not rec or not rec.get('address'):
+        return False
+    ano = str(rec.get('addr_no') or '').strip()
+    if not ano:
+        return True
+    # 4+ digits with no '/' (frequently caused by '/' misread as '1' or '4')
+    if re.fullmatch(r'\d{4,}', ano):
+        return True
+    return False
+
+
+def _has_invalid_parent_cid(rec):
+    if not rec:
+        return False
+    for pk in ('mother_cid', 'father_cid'):
+        v = str(rec.get(pk) or '').strip()
+        if v and v != '-' and not is_valid_thai_cid(v):
+            return True
+    return False
+
+
 def _merge_civil_records(base, alt):
     """Merges recovery record `alt` into `base`, preferring Mod-11 checksum-valid CID/HID."""
     if base is None:
@@ -1367,6 +1467,10 @@ def _needs_recovery(rec):
         return True
     if not is_valid_thai_hid(rec.get('hid')):
         return True
+    if _has_invalid_parent_cid(rec):
+        return True
+    if _has_suspicious_house_no(rec):
+        return True
     if not rec.get('full_name') or not rec.get('dob') or not rec.get('address') or not rec.get('mother_name') or not rec.get('father_name'):
         return True
     bad_parent_labels = ('ชื่อ', 'ชชื่อ', 'ชซื้อ', 'ชซีอ', 'ซีือ', 'มารดา', 'บิดา')
@@ -1379,8 +1483,10 @@ def _recover_civil_page(page, page_num, rec, primary_profile='STANDARD'):
     """
     Smart recovery pipeline for a non-blank page:
     1. Auto-detects & rotates 180° upside-down scans when primary pass got no valid record.
-    2. Re-OCRs at 280 DPI with `tha_best` (7.6 MB float32 model) + complementary LUT if any key field is missing or CID/HID checksum fails.
+    2. Re-OCRs at 280 DPI with `tha_best` (7.6 MB float32 model) + complementary LUT if core text fields are missing or CID/HID checksum fails.
     3. Runs targeted 280 DPI numeric strip OCR if CID or HID is still missing/invalid.
+    4. Runs targeted 300 DPI numeric strip OCR if mother_cid or father_cid fails Mod-11 checksum.
+    5. Runs targeted 300 DPI `tha+eng` house-number verification if house number has 4+ digits without '/'.
     """
     rotated = False
     # Step 1: Upside-down 180° auto-detection
@@ -1394,8 +1500,18 @@ def _recover_civil_page(page, page_num, rec, primary_profile='STANDARD'):
                 rotated = True
                 primary_profile = prof_r
 
-    # Step 2: High-accuracy `tha_best` recovery at 280 DPI if still incomplete or checksum invalid
-    if _needs_recovery(rec):
+    # Step 2: Full-page `tha_best` recovery at 280 DPI ONLY if core fields/CID/HID are missing or broken
+    bad_parent_labels = ('ชื่อ', 'ชชื่อ', 'ชซื้อ', 'ชซีอ', 'ซีือ', 'มารดา', 'บิดา')
+    needs_full_reocr = (
+        rec is None
+        or not is_valid_thai_cid(rec.get('cid'))
+        or not is_valid_thai_hid(rec.get('hid'))
+        or not rec.get('full_name') or not rec.get('dob') or not rec.get('address')
+        or not rec.get('mother_name') or not rec.get('father_name')
+        or rec.get('mother_name') in bad_parent_labels
+        or rec.get('father_name') in bad_parent_labels
+    )
+    if needs_full_reocr:
         if primary_profile == 'WATERMARK':
             rec_lut = _LUT_STANDARD
         elif primary_profile == 'STANDARD':
@@ -1416,6 +1532,40 @@ def _recover_civil_page(page, page_num, rec, primary_profile='STANDARD'):
                 rec['cid'] = scid
             if shid and (not rec.get('hid') or (not is_valid_thai_hid(rec.get('hid')) and is_valid_thai_hid(shid))):
                 rec['hid'] = shid
+        except Exception:
+            pass
+
+    # Step 4: Targeted 300 DPI numeric strip for any invalid mother_cid / father_cid (Mod-11 checksum)
+    if rec is not None and _has_invalid_parent_cid(rec):
+        try:
+            cand_cids = _ocr_parent_cids_strip(page, rotate180=rotated)
+            for pk in ('mother_cid', 'father_cid'):
+                cur_pc = str(rec.get(pk) or '').strip()
+                if cur_pc and cur_pc != '-' and not is_valid_thai_cid(cur_pc):
+                    cur_d = re.sub(r'\D', '', cur_pc)
+                    # Match candidate with highest digit overlap (>= 9 matching digits out of 13)
+                    best_c = ''
+                    best_overlap = 8
+                    for cc in cand_cids:
+                        cc_d = re.sub(r'\D', '', cc)
+                        overlap = sum(1 for a, b in zip(cur_d, cc_d) if a == b)
+                        if overlap > best_overlap:
+                            best_overlap = overlap
+                            best_c = cc
+                    if best_c:
+                        rec[pk] = best_c
+        except Exception:
+            pass
+
+    # Step 5: Targeted 300 DPI `tha+eng` house-number verification when house number has 4+ digits without '/'
+    if rec is not None and _has_suspicious_house_no(rec):
+        try:
+            old_no = str(rec.get('addr_no') or '').strip()
+            fixed_no = _ocr_house_number_strip(page, current_addr_no=old_no, rotate180=rotated)
+            if fixed_no and fixed_no != old_no and '/' in fixed_no:
+                rec['addr_no'] = fixed_no
+                if old_no and rec.get('address', '').startswith(old_no):
+                    rec['address'] = fixed_no + rec['address'][len(old_no):]
         except Exception:
             pass
 
