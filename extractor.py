@@ -184,11 +184,23 @@ MONTHS_REGEX = r'(?:มกราคม|กุมภาพันธ์|มีน�
 CID_PATTERN = r'(\d[-\s]?\d{4}[-\s]?\d{5}[-\s]?\d{2}[-\s]?\d)'
 HID_PATTERN = r'(\d{4}[-\s]?\d{6}[-\s]?\d)'
 DATE_PATTERN = rf'(\d{{1,2}}\s*{MONTHS_REGEX}\s+\d{{4}})'
+DATE_FLEX_PATTERN = rf'(\d{{1,2}})\s*(?:เดือน[\s\u0e30-\u0e4e]*)?({MONTHS_REGEX})\s*(?:พ\.?[\s\u0e30-\u0e4e]*ศ\.?\s*)?(\d{{4}})'
 
 KNOWN_TITLES = [
     'ว่าที่ ร.ต.หญิง', 'ว่าที่ ร.ท.หญิง', 'ว่าที่ ร.อ.หญิง',
     'ว่าที่ ร.ต.', 'ว่าที่ ร.ท.', 'ว่าที่ ร.อ.',
     'ว่าที่ร.ต.หญิง', 'ว่าที่ร.ต.',
+    'นายกองเอก', 'นายกองโท', 'นายกองตรี',
+    'นายหมวดเอก', 'นายหมวดโท', 'นายหมวดตรี',
+    'นายหมู่ใหญ่', 'นายหมู่เอก', 'นายหมู่โท', 'นายหมู่ตรี',
+    'จ่าสิบเอกหญิง', 'จ่าสิบโทหญิง', 'จ่าสิบตรีหญิง',
+    'จ่าสิบเอก', 'จ่าสิบโท', 'จ่าสิบตรี',
+    'สิบเอกหญิง', 'สิบโทหญิง', 'สิบตรีหญิง',
+    'สิบเอก', 'สิบโท', 'สิบตรี',
+    'ร้อยเอกหญิง', 'ร้อยโทหญิง', 'ร้อยตรีหญิง',
+    'ร้อยเอก', 'ร้อยโท', 'ร้อยตรี',
+    'พันเอกหญิง', 'พันโทหญิง', 'พันตรีหญิง',
+    'พันเอก', 'พันโท', 'พันตรี',
     'ส.ต.ต.หญิง', 'ส.ต.ท.หญิง', 'ส.ต.อ.หญิง', 'จ.ส.ต.หญิง', 'จ.ส.ท.หญิง', 'จ.ส.อ.หญิง',
     'ด.ต.หญิง', 'ร.ต.ต.หญิง', 'ร.ต.ท.หญิง', 'ร.ต.อ.หญิง', 'พ.ต.ต.หญิง', 'พ.ต.ท.หญิง', 'พ.ต.อ.หญิง',
     'ร.ต.หญิง', 'ร.ท.หญิง', 'ร.อ.หญิง', 'พ.ต.หญิง', 'พ.ท.หญิง', 'พ.อ.หญิง',
@@ -502,6 +514,8 @@ def sanitize_house_and_address_line(al):
     if not al:
         return ''
     s = al.strip()
+    # Strip Certified-form field label 'ที่อยู่' / 'ทีอยู่' / 'ทือยู่' at start of line
+    s = re.sub(r'^(?:ที่อยู่|ทีอยู่|ทือยู่|ที่อยู|ทีอยู|ทอยู่)[\s:\.]*', '', s).strip()
     # Strip trailing OCR speckle/punctuation noise (e.g. ' . ”', ' -', ' |', ' :')
     s = re.sub(r'[\s\.,;:\-\'\"”’\|`~]+$', '', s).strip()
     # Replace pipe / exclamation / percent between leading house number digits with slash '/'
@@ -641,6 +655,9 @@ def parse_single_parent_line(line):
                 break
 
     work = line.strip()
+    # 0. Strip Certified-form field labels ('มารดาชื่อ', 'บิดาชื่อ', 'บิดาชซื่อ', 'สัญชาติ', 'เลขประจำตัวประชาชน')
+    work = re.sub(r'^(?:มารดา|มารคา|บิดา|บดา|บิตา)[\s\.]*(?:[ชซ]*(?:ชื่อ|ชือ|ซื่อ|ซื้อ|ชื้อ|ซีอ|ซอ|ชอ))?[\s:\.]*', '', work)
+    work = re.sub(r'(?:เลขประจำตัวประชาชน|สัญชาติ|สัญซาติ|สญชาต)', ' ', work)
     # 1. Remove 13-digit CID if present
     work = re.sub(r'\d[\d\s\-=!lI]{11,18}\d', ' ', work)
     # 2. Remove nationality ONLY at the right end of the line (never inside the parent's name like 'ลาวัลย์' or 'มั้ง')
@@ -761,7 +778,10 @@ def parse_civil_lines(raw_lines, page_num=1):
                 rec['issue_office'] = cleaned_iss
                 continue
 
-        if status_line_idx == -1 and ('เจ้าบ้าน' in l or 'ผู้อาศัย' in l or 'ผู้ขออาศัย' in l):
+        if status_line_idx == -1 and (
+            any(k in l for k in ('เจ้าบ้าน', 'ผู้อาศัย', 'ผู้ขออาศัย', 'หัวหน้าครอบครัว', 'สถานภาพ'))
+            or l.startswith(('เกิดเมื่อ', 'เกิดเมือ'))
+        ):
             status_line_idx = idx
             continue
 
@@ -803,6 +823,8 @@ def parse_civil_lines(raw_lines, page_num=1):
             if any(l.startswith(k) for k in ['อำเภอ', 'ท้องถิ่น', 'เขต', 'สำนัก', 'กิ่งอำเภอ', 'เทศบาล', 'เมืองพัทยา']) and '(' not in l:
                 reg_office_idx = idx
                 reg_clean = l.strip()
+                # Strip Certified-form field label 'สำนักทะเบียน' BEFORE cleaning trailing noise after spaces
+                reg_clean = re.sub(r'^(?:สำนักทะเบียน|สานักทะเบียน|สำนักทะเบยน|สำนักทะเบีน)[\s:\.]*', '', reg_clean).strip()
                 # Strip trailing watermark noise after 2+ spaces (e.g. 'อำเภอไพรบึง             น', 'อำเภอปลวกแดง    ๊')
                 reg_clean = re.sub(r'\s{2,}.*$', '', reg_clean)
                 # Strip trailing '..จ.xxx' or isolated punctuation/digits/single-char noise
@@ -829,10 +851,13 @@ def parse_civil_lines(raw_lines, page_num=1):
             elif has_male or any(t in l for t in ['นาย', 'เด็กชาย', 'ด.ช.', 'พระ']):
                 rec['gender'] = 'ชาย'
 
+            # Strip Certified-form labels ('ชื่อ ...' at start, 'เพศ หญิง/ชาย สัญชาติ ไทย' at end)
+            name_part = re.sub(r'^(?:ชื่อ|ชือ|ซื่อ|ซื้อ|ชื้อ|ชื่อ-สกุล|ชื่อสกุล)[\s:\.]*', '', l.strip())
+            name_part = re.sub(r'\s+(?:เพศ|พศ)\b(?:\s+.*|$)', '', name_part)
             # Strip trailing gender and nationality tokens so they NEVER leak into lname
-            name_part = re.sub(rf'\s+{gender_female_re}(?:\s+.*|$)', '', l)
+            name_part = re.sub(rf'\s+{gender_female_re}(?:\s+.*|$)', '', name_part)
             name_part = re.sub(rf'\s+{gender_male_re}(?:\s+.*|$)', '', name_part)
-            name_part = re.sub(r'\s+ไทย\s*$', '', name_part)
+            name_part = re.sub(r'\s+(?:สัญชาติ\s*)?ไทย\s*$', '', name_part)
             name_part = re.sub(r'^[^ก-๙]+', '', name_part)
             name_part = re.sub(r'[\|\[\]!]+', ' ', name_part)
             name_part = re.sub(r'[^ก-๙\.\s]', '', name_part).strip()
@@ -853,7 +878,7 @@ def parse_civil_lines(raw_lines, page_num=1):
             def _clean_lname_tokens(tokens):
                 """Remove isolated trailing watermark/speckle tokens (e.g. 'น', 'ก', 'อ', '.', 'โฆ', 'โต', 'รน', '๊')."""
                 cleaned_toks = [tok.strip('.') for tok in tokens if tok.strip('.')]
-                noise_short = {'โฆ', 'โต', 'โฆต', 'รน', 'ชายย', 'หญิงง', 'ข', 'ช', 'ซ', 'ต', 'น', 'ก', 'อ', 'ย', 'ฝ', 'ว', 'พ', 'ร'}
+                noise_short = {'โฆ', 'โต', 'โฆต', 'รน', 'ชายย', 'หญิงง', 'เพศ', 'พศ', 'ข', 'ช', 'ซ', 'ต', 'น', 'ก', 'อ', 'ย', 'ฝ', 'ว', 'พ', 'ร'}
                 while len(cleaned_toks) >= 2:
                     last = cleaned_toks[-1]
                     # Strip 1-char trailing speckle, tone-mark-only token, or known watermark artifact
@@ -874,7 +899,11 @@ def parse_civil_lines(raw_lines, page_num=1):
                     rec['lname'] = _clean_lname_tokens(parts[1:])
                 elif len(parts) == 1:
                     rec['fname'] = parts[0].strip('.')
-                sep = ' ' if (('.' in matched_t or matched_t.endswith('หญิง')) and not matched_t.startswith(('น.ส.', 'ด.ช.', 'ด.ญ.', 'ม.ร.ว.', 'ม.ล.', 'เด็กหญิง'))) else ''
+                is_space_title = (
+                    ('.' in matched_t or matched_t.endswith('หญิง') or matched_t.startswith(('นายหมวด', 'นายกอง', 'นายหมู่', 'จ่าสิบ', 'สิบ', 'ร้อย', 'พัน')))
+                    and not matched_t.startswith(('น.ส.', 'ด.ช.', 'ด.ญ.', 'ม.ร.ว.', 'ม.ล.', 'เด็กหญิง'))
+                )
+                sep = ' ' if is_space_title else ''
                 rec['full_name'] = f"{matched_t}{sep}{rec['fname']} {rec['lname']}".strip()
             else:
                 parts = name_part.split()
@@ -892,11 +921,11 @@ def parse_civil_lines(raw_lines, page_num=1):
     prt_start = (person_status_idx + 1) if person_status_idx != -1 else max(0, len(lines) - 4)
     for idx in range(prt_start, len(lines)):
         pl = re.sub(r'[\|:]', ' ', lines[idx])
-        if 'บุคคลนี้' in pl:
+        if any(skip_k in pl for skip_k in ('บุคคลนี้', 'เข้ามาอยู่เมื่อ', 'แจ้งย้ายออก', 'จำหน่ายชื่อ')):
             continue
-        m_dt = re.search(rf'(\d{{1,2}}\s*{MONTHS_REGEX}\s+\d{{4}})', pl)
+        m_dt = re.search(DATE_FLEX_PATTERN, pl)
         if m_dt:
-            rec['print_date'] = sanitize_thai_date(m_dt.group(1))
+            rec['print_date'] = sanitize_thai_date(f"{m_dt.group(1)} {m_dt.group(2)} {m_dt.group(3)}")
             break
 
     print_year = 2569
@@ -920,10 +949,12 @@ def parse_civil_lines(raw_lines, page_num=1):
         sl = lines[status_line_idx]
         if 'เจ้าบ้าน' in sl:
             rec['status'] = 'เจ้าบ้าน'
+        elif 'หัวหน้าครอบครัว' in sl:
+            rec['status'] = 'หัวหน้าครอบครัว'
         elif 'ผู้อาศัย' in sl or 'ผู้ขออาศัย' in sl:
             rec['status'] = 'ผู้อาศัย'
 
-        before_status = re.split(r'เจ้าบ้าน|ผู้อาศัย|ผู้ขออาศัย', sl)[0]
+        before_status = re.split(r'สถานภาพ|เจ้าบ้าน|ผู้อาศัย|ผู้ขออาศัย|หัวหน้าครอบครัว', sl)[0]
         before_status = before_status.replace('|', ' ')
         m_full = re.search(rf'(\d{{1,2}}\s*{MONTHS_REGEX}\s+\d{{4}})', before_status)
         if m_full:
@@ -968,25 +999,45 @@ def parse_civil_lines(raw_lines, page_num=1):
 
     # 5. Parse Mother and Father strictly between status_line_idx and addr_line_idx
     if status_line_idx != -1 and addr_line_idx != -1 and addr_line_idx > status_line_idx + 1:
+        mother_explicit = None
+        father_explicit = None
         parent_candidates = []
         for idx in range(status_line_idx + 1, addr_line_idx):
             pl = lines[idx]
+            if re.match(r'^(?:มารดา|มารคา)', pl):
+                mother_explicit = pl
+                continue
+            if re.match(r'^(?:บิดา|บดา|บิตา)', pl):
+                father_explicit = pl
+                continue
             has_cid = bool(extract_cid_from_str(pl))
             has_nat = any(k in pl for k in ['ไทย', 'จีน', 'ม้ง', 'มัง', 'พม่า', 'ลาว', 'กัมพูชา', 'เวียดนาม', 'ไร้สัญชาติ'])
-            has_dash = bool(re.search(r'[ก-๙]{2,}\s+[-=]', pl))
+            has_dash = bool(re.search(r'[ก-ฮ]{2,}\s+[-=]', pl))
             if has_cid or has_nat or has_dash:
                 parent_candidates.append(pl)
 
-        if len(parent_candidates) >= 1:
-            m_n, m_c, m_nat = parse_single_parent_line(parent_candidates[0])
-            rec['mother_name'] = m_n
-            rec['mother_cid'] = m_c
-            rec['mother_nat'] = m_nat
-        if len(parent_candidates) >= 2:
-            f_n, f_c, f_nat = parse_single_parent_line(parent_candidates[1])
-            rec['father_name'] = f_n
-            rec['father_cid'] = f_c
-            rec['father_nat'] = f_nat
+        if mother_explicit or father_explicit:
+            if mother_explicit:
+                m_n, m_c, m_nat = parse_single_parent_line(mother_explicit)
+                rec['mother_name'] = m_n
+                rec['mother_cid'] = m_c
+                rec['mother_nat'] = m_nat
+            if father_explicit:
+                f_n, f_c, f_nat = parse_single_parent_line(father_explicit)
+                rec['father_name'] = f_n
+                rec['father_cid'] = f_c
+                rec['father_nat'] = f_nat
+        else:
+            if len(parent_candidates) >= 1:
+                m_n, m_c, m_nat = parse_single_parent_line(parent_candidates[0])
+                rec['mother_name'] = m_n
+                rec['mother_cid'] = m_c
+                rec['mother_nat'] = m_nat
+            if len(parent_candidates) >= 2:
+                f_n, f_c, f_nat = parse_single_parent_line(parent_candidates[1])
+                rec['father_name'] = f_n
+                rec['father_cid'] = f_c
+                rec['father_nat'] = f_nat
 
     # 6. Parse Address & Cross-check with Registration Office
     if addr_line_idx != -1:
@@ -1027,9 +1078,9 @@ def parse_civil_lines(raw_lines, page_num=1):
     if move_start > 0:
         for idx in range(move_start, move_end):
             ml = re.sub(r'[\|:]', ' ', lines[idx])
-            m_dt = re.search(rf'(\d{{1,2}}\s*{MONTHS_REGEX}\s+\d{{4}})', ml)
+            m_dt = re.search(DATE_FLEX_PATTERN, ml)
             if m_dt:
-                rec['move_date'] = sanitize_thai_date(m_dt.group(1))
+                rec['move_date'] = sanitize_thai_date(f"{m_dt.group(1)} {m_dt.group(2)} {m_dt.group(3)}")
                 break
 
     if not rec['cid'] and not rec['hid'] and not rec['full_name'] and not rec['address']:
