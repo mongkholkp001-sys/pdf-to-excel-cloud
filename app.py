@@ -347,6 +347,10 @@ def verify_excel_pdf_api():
             clean_n = secure_filename(f.filename) or f'verify_{idx+1}.pdf'
             sp = os.path.join(UPLOAD_FOLDER, f"vpdf_{unique_prefix}_{idx+1}_{clean_n}")
             f.save(sp)
+            try:
+                f.close()
+            except Exception:
+                pass
             saved_pdfs.append(sp)
             orig_names_map[sp] = f.filename
 
@@ -434,6 +438,10 @@ def reorder_pdf_by_excel_api():
             clean_n = secure_filename(f.filename) or f'src_{idx+1}.pdf'
             sp = os.path.join(UPLOAD_FOLDER, f"rpdf_{unique_prefix}_{idx+1}_{clean_n}")
             f.save(sp)
+            try:
+                f.close()
+            except Exception:
+                pass
             saved_pdfs.append(sp)
             orig_names_map[sp] = f.filename
 
@@ -529,6 +537,10 @@ def merge_land_pdf_api():
                 clean_name = secure_filename(f.filename) or f'file_{idx+1}.pdf'
                 sp = os.path.join(UPLOAD_FOLDER, f"merge_{unique_prefix}_{idx+1}_{clean_name}")
                 f.save(sp)
+                try:
+                    f.close()
+                except Exception:
+                    pass
                 saved_paths.append(sp)
                 orig_names_map[sp] = f.filename
 
@@ -769,6 +781,10 @@ def upload_pdf():
         s_name = f"{unique_prefix}_{idx+1}_{clean_orig}" if len(valid_files) > 1 else f"{unique_prefix}_{clean_orig}"
         p_path = os.path.join(UPLOAD_FOLDER, s_name)
         f.save(p_path)
+        try:
+            f.close()
+        except Exception:
+            pass
         saved_pdf_paths.append(p_path)
         orig_names_map[p_path] = f.filename
 

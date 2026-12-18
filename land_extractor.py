@@ -1944,13 +1944,18 @@ def merge_and_sort_land_pdfs(pdf_paths, output_pdf_path, sort_strategy='smart_de
                     out_doc, open_docs[cur_path], start_p, end_p, pad_to_a4=pad_to_a4
                 )
             else:
-                tmp_src = fitz.open(cur_path)
+                # Open from in-memory bytes so OS file handles are closed immediately (0 C FILE* handles held
+                # by show_pdf_page/insert_pdf even when merging 2,500+ cropped non-A4 PDFs on Windows!)
+                with open(cur_path, 'rb') as _f:
+                    _raw_bytes = _f.read()
+                tmp_src = fitz.open(stream=_raw_bytes, filetype="pdf")
                 try:
                     padded_a4_pages += _append_pages_with_a4_padding(
                         out_doc, tmp_src, start_p, end_p, pad_to_a4=pad_to_a4
                     )
                 finally:
                     tmp_src.close()
+                    del _raw_bytes
             idx_w += 1
 
         os.makedirs(os.path.dirname(os.path.abspath(output_pdf_path)), exist_ok=True)

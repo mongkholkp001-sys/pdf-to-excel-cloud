@@ -1153,13 +1153,16 @@ def reorder_pdf_by_excel(excel_path, pdf_paths, output_pdf_path, doc_type='auto'
                     out_doc, keep_open_cache[cur_path], start_p, end_p, pad_to_a4=pad_to_a4
                 )
             else:
-                tmp_d = fitz.open(cur_path)
+                with open(cur_path, 'rb') as _f:
+                    _raw_bytes = _f.read()
+                tmp_d = fitz.open(stream=_raw_bytes, filetype="pdf")
                 try:
                     padded_a4_pages += land_extractor._append_pages_with_a4_padding(
                         out_doc, tmp_d, start_p, end_p, pad_to_a4=pad_to_a4
                     )
                 finally:
                     tmp_d.close()
+                    del _raw_bytes
             idx_w += 1
 
         os.makedirs(os.path.dirname(os.path.abspath(output_pdf_path)), exist_ok=True)
