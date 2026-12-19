@@ -458,6 +458,11 @@ def clean_thai_text(text):
     text = re.sub(r'[ิี]{2,}', 'ี', text)
     text = text.replace('ชซ', 'ช').replace('ซช', 'ช')
     text = text.replace('ไพฑู่รย์', 'ไพฑูรย์')
+    # Normalize common Thai month & ท.ร.12 label OCR variants
+    text = text.replace('ธันวจาคม', 'ธันวาคม').replace('ธันจาคม', 'ธันวาคม')
+    text = text.replace('กุมภาพนธิ', 'กุมภาพันธ์').replace('กุมภาพันธิ', 'กุมภาพันธ์')
+    text = text.replace('ท้องถิน', 'ท้องถิ่น').replace('ท้องถัน', 'ท้องถิ่น')
+    text = text.replace('ตําบล', 'ตำบล').replace('สํานัก', 'สำนัก').replace('ภูมิลําเนา', 'ภูมิลำเนา').replace('ประจําตัว', 'ประจำตัว')
     return text.strip()
 
 
@@ -471,6 +476,11 @@ def _sanitize_thai_person_token(tok):
     s = re.sub(r'[ุู]{2,}', 'ุ', s)
     s = re.sub(r'[ิี]{2,}', 'ี', s)
     s = s.replace('ชซ', 'ช').replace('ซช', 'ช')
+    s = s.replace('เกรยง', 'เกรียง')
+    if s == 'ซรินทร์':
+        s = 'ชรินทร์'
+    elif s == 'เสงียม':
+        s = 'เสงี่ยม'
     # Common dropped Karan (์) at end of Thai names/surnames
     for bad_end, good_end in [('ศักดิ', 'ศักดิ์'), ('สวัสดิ', 'สวัสดิ์'), ('อินทร', 'อินทร์'), ('ลักษณ', 'ลักษณ์'), ('รัตน', 'รัตน์')]:
         if s.endswith(bad_end) and len(s) >= len(bad_end):
@@ -859,15 +869,368 @@ def parse_single_parent_line(line):
     return name, cid, nat
 
 
+def _is_tr12_lines(lines):
+    """Detects Thai Civil Registration Form ท.ร. 12 (แบบรับรองข้อมูลทะเบียนประวัติราษฎร)."""
+    full = '\n'.join(lines)
+    if re.search(r'ท\s*\.?\s*[ร3]\s*\.?\s*(?:๑๒|12)\b', full):
+        return True
+    if any(k in full for k in (
+        'ทะเบียนประวัติราษฎร', 'กะเบียนประวัติราษฎร', 'หะเบียนประวัติราษฎร',
+        'ประวัติราษฎร',
+        'ตามทะเบียนบ้านปัจจุบัน', 'ตามทะเบียนบ้านบัจจุบัน', 'ตามทะเบียนบ้านบปัจจุบัน',
+        'เลขประจำตัวประชาชนของบิดา', 'เลขประจำตัวประชาชนของมารดา',
+        'ปรับปรุงข้อมูลครั้งสุดท้าย', 'ปรับปรุงข้อมูลครังสุดท้าย',
+    )):
+        return True
+    if re.search(r'[ชซข][ิีึื]*[่้๊๋]?[อือ]ตัว\s*[-–—]\s*[ชซข][ิีึื]*[่้๊๋]?[อือซอ]+สกุล', full):
+        return True
+    return False
+
+
+def _parse_tr12_lines(lines, page_num=1):
+    """
+    Dedicated structural parser for Thai Civil Registration Form ท.ร. 12
+    (แบบรับรองข้อมูลทะเบียนประวัติราษฎร จากฐานข้อมูลการทะเบียนของสำนักทะเบียนกลาง).
+    Fields differ from ท.ร. 14/1:
+    - Name + Gender appear ABOVE CID (`ชื่อตัว - ชื่อสกุล ... เพศ ...`)
+    - CID + DOB appear on the same line (`เลขประจำตัวประชาชน ... วันเดือนปีเกิด ...`), no HID
+    - Father appears BEFORE Mother, with each parent's CID on a separate line below their name
+    - Address is explicitly labeled `ที่อยู่ตามทะเบียนบ้านปัจจุบัน` (never `สถานที่เกิด` or `ย้ายมาจากบ้านเลขที่`)
+    - Age is not printed on ท.ร. 12 -> computed accurately from DOB vs `ปรับปรุงข้อมูลครั้งสุดท้ายเมื่อวันที่`
+    """
+    rec = {
+        'no': page_num,
+        'form_type': 'TR12',
+        'cid': '',
+        'hid': '-',
+        'title': '',
+        'fname': '',
+        'lname': '',
+        'full_name': '',
+        'gender': 'ชาย',
+        'nat': 'ไทย',
+        'dob': '',
+        'age': '',
+        'status': 'ผู้อาศัย',
+        'mother_name': '',
+        'mother_cid': '-',
+        'mother_nat': 'ไทย',
+        'father_name': '',
+        'father_cid': '-',
+        'father_nat': 'ไทย',
+        'address': '',
+        'addr_no': '',
+        'moo': '-',
+        'soi': '-',
+        'road': '-',
+        'subdistrict': '',
+        'district': '',
+        'province': '',
+        'reg_office': '',
+        'move_date': '-',
+        'person_status': '',
+        'issue_office': '',
+        'print_date': ''
+    }
+
+    # 1. Issue office from header
+    for idx, l in enumerate(lines[:6]):
+        if 'ท้องถิ่น' in l or ('เขต' in l and '(' in l) or ('อำเภอ' in l and '(' in l):
+            m_paren = re.search(r'\(([^\)]+)\)', l)
+            raw_iss = m_paren.group(1) if m_paren else re.sub(r'ท\s*\.?\s*[ร3]\s*\.?\s*(?:๑๒|12).*$', '', l)
+            cleaned_iss = re.sub(r'[^ก-๙\s\.]', '', raw_iss).strip()
+            cleaned_iss = re.sub(r'\s+', ' ', cleaned_iss)
+            if any(k in cleaned_iss for k in ('ท้องถิ่น', 'อำเภอ', 'เขต')):
+                rec['issue_office'] = cleaned_iss
+                break
+
+    # 2. Print date (`ปรับปรุงข้อมูลครั้งสุดท้ายเมื่อวันที่ 17 เดือน ธันวาคม พ.ศ. 2569`)
+    for l in reversed(lines):
+        if any(k in l for k in ('ปรับปรุงข้อมูล', 'ครั้งสุดท้ายเมื่อ', 'ครังสุดท้ายเมือ', 'ครังสุดท้ายเมื่อ')):
+            pl = re.sub(r'[\|:]', ' ', l)
+            m_dt = re.search(DATE_FLEX_PATTERN, pl)
+            if m_dt:
+                rec['print_date'] = sanitize_thai_date(f"{m_dt.group(1)} {m_dt.group(2)} {m_dt.group(3)}")
+                break
+
+    print_year = 2569
+    print_month = 12
+    print_day = 31
+    if rec['print_date']:
+        m_pfull = re.match(rf'^(\d{{1,2}})\s*({MONTHS_REGEX})\s+(\d{{4}})$', rec['print_date'])
+        if m_pfull and 2560 <= int(m_pfull.group(3)) <= 2575:
+            print_day = int(m_pfull.group(1))
+            print_month = THAI_MONTH_NUM.get(m_pfull.group(2), 12)
+            print_year = int(m_pfull.group(3))
+        else:
+            m_py = re.search(r'(\d{4})$', rec['print_date'])
+            if m_py and 2560 <= int(m_py.group(1)) <= 2575:
+                print_year = int(m_py.group(1))
+
+    # 3. Name & Gender (`ชื่อตัว - ชื่อสกุล ... เพศ หญิง/ชาย`)
+    gender_female_re = r'(?:หญิง|หญง|หยัง|หญ้ง|หเณญง|หญิ[งก-๙]*)'
+    gender_male_re = r'(?:ชาย|ซาย|ขาย|ช่าย)'
+    tr12_name_label_re = r'^[ชซข]+[ิีึืุู]*[่้๊๋]?[อือ้]*ตัว\s*[-–—]?\s*[ชซข]+[ิีึืุู]*[่้๊๋]?[อือซอ้]*สกุล[\s:\.]*'
+
+    def _clean_tr12_lname(tokens):
+        cleaned_toks = [tok.strip('.') for tok in tokens if tok.strip('.')]
+        noise_short = {'โฆ', 'โต', 'โฆต', 'รน', 'ชายย', 'หญิงง', 'เพศ', 'พศ', 'ข', 'ช', 'ซ', 'ต', 'น', 'ก', 'อ', 'ย', 'ฝ', 'ว', 'พ', 'ร'}
+        while len(cleaned_toks) >= 2:
+            last = cleaned_toks[-1]
+            if len(last) <= 1 or re.fullmatch(r'[\u0e30-\u0e4e\.]+', last) or last in noise_short:
+                cleaned_toks.pop()
+            else:
+                break
+        return ' '.join(cleaned_toks).strip()
+
+    for idx, l in enumerate(lines[:14]):
+        if re.search(tr12_name_label_re, l) or (idx <= 8 and any(t in l for t in KNOWN_TITLES) and 'รับรอง' not in l and 'นายทะเบียน' not in l):
+            has_female = bool(re.search(gender_female_re, l))
+            has_male = bool(re.search(gender_male_re, l))
+            if has_female:
+                rec['gender'] = 'หญิง'
+            elif has_male:
+                rec['gender'] = 'ชาย'
+
+            name_part = re.sub(tr12_name_label_re, '', l.strip())
+            name_part = re.sub(r'\s+(?:เพศ|พศ)\b(?:\s+.*|$)', '', name_part)
+            name_part = re.sub(rf'\s+{gender_female_re}(?:\s+.*|$)', '', name_part)
+            name_part = re.sub(rf'\s+{gender_male_re}(?:\s+.*|$)', '', name_part)
+            name_part = re.sub(r'^[^ก-๙]+', '', name_part)
+            name_part = re.sub(r'[^ก-๙\.\s]', ' ', name_part).strip()
+            name_part = re.sub(r'\s+\.\s*$', '', name_part)
+            name_part = re.sub(r'\s+', ' ', name_part).strip()
+
+            matched_t = ''
+            for t in KNOWN_TITLES:
+                if name_part.startswith(t):
+                    matched_t = t
+                    break
+                elif t in name_part:
+                    pos = name_part.find(t)
+                    if pos <= 4:
+                        name_part = name_part[pos:]
+                        matched_t = t
+                        break
+
+            if matched_t:
+                rec['title'] = matched_t
+                if matched_t in ['นางสาว', 'น.ส.', 'นาง', 'เด็กหญิง', 'ด.ญ.'] or 'หญิง' in matched_t:
+                    rec['gender'] = 'หญิง'
+                elif matched_t in ['นาย', 'เด็กชาย', 'ด.ช.', 'พระ']:
+                    rec['gender'] = 'ชาย'
+                rest = name_part[len(matched_t):].strip()
+                parts = rest.split()
+                if len(parts) >= 2:
+                    rec['fname'] = _sanitize_thai_person_token(parts[0])
+                    rec['lname'] = _sanitize_thai_person_token(_clean_tr12_lname(parts[1:]))
+                elif len(parts) == 1:
+                    rec['fname'] = _sanitize_thai_person_token(parts[0])
+                is_space_title = (
+                    ('.' in matched_t or matched_t.endswith('หญิง') or matched_t.startswith(('นายหมวด', 'นายกอง', 'นายหมู่', 'จ่าสิบ', 'สิบ', 'ร้อย', 'พัน')))
+                    and not matched_t.startswith(('น.ส.', 'ด.ช.', 'ด.ญ.', 'ม.ร.ว.', 'ม.ล.', 'เด็กหญิง'))
+                )
+                sep = ' ' if is_space_title else ''
+                rec['full_name'] = f"{matched_t}{sep}{rec['fname']} {rec['lname']}".strip()
+            else:
+                parts = name_part.split()
+                if len(parts) >= 2:
+                    rec['fname'] = _sanitize_thai_person_token(parts[0])
+                    rec['lname'] = _sanitize_thai_person_token(_clean_tr12_lname(parts[1:]))
+                    rec['full_name'] = f"{rec['fname']} {rec['lname']}".strip()
+                elif len(parts) == 1:
+                    rec['fname'] = _sanitize_thai_person_token(parts[0])
+                    rec['full_name'] = rec['fname']
+            if rec['full_name']:
+                break
+
+    # 4. Primary CID & DOB (usually same line: `เลขประจำตัวประชาชน 3-... วันเดือนปีเกิด 11 มกราคม 2523`)
+    cid_line_idx = -1
+    for idx, l in enumerate(lines):
+        if any(k in l for k in ('ของบิดา', 'ของบิดจา', 'ของมารดา')):
+            continue
+        if 'ประชาชน' in l or (idx <= 12 and extract_cid_from_str(l) and not rec['cid']):
+            c = extract_cid_from_str(l)
+            if c:
+                rec['cid'] = c
+                cid_line_idx = idx
+            m_dob = re.search(rf'(\d{{1,2}}\s*{MONTHS_REGEX}\s+\d{{4}})', l)
+            if m_dob:
+                rec['dob'] = sanitize_thai_date(m_dob.group(1))
+            else:
+                m_my = re.search(rf'({MONTHS_REGEX}\s+\d{{4}})', l)
+                if m_my:
+                    rec['dob'] = sanitize_thai_date(m_my.group(1))
+            if rec['cid']:
+                break
+
+    # Fallback DOB line if OCR split `วันเดือนปีเกิด` onto its own line
+    if not rec['dob']:
+        for l in lines[:18]:
+            if any(k in l for k in ('วันเดือนปีเกิด', 'จันเดือนปีเกิด', 'จวันเดือนปีเกิด', 'เดือนปีเกิด')):
+                m_dob = re.search(rf'(\d{{1,2}}\s*{MONTHS_REGEX}\s+\d{{4}})', l)
+                if m_dob:
+                    rec['dob'] = sanitize_thai_date(m_dob.group(1))
+                    break
+
+    # Compute exact Age from DOB vs print_date (since ท.ร.12 does not print Age)
+    if rec['dob']:
+        m_bfull = re.match(rf'^(\d{{1,2}})\s*({MONTHS_REGEX})\s+(24\d{{2}}|25\d{{2}})$', rec['dob'])
+        m_by = re.search(r'\b(24\d{2}|25\d{2})\b', rec['dob'])
+        if m_by:
+            byear = int(m_by.group(1))
+            expected_age = print_year - byear
+            if m_bfull:
+                bday = int(m_bfull.group(1))
+                bmonth = THAI_MONTH_NUM.get(m_bfull.group(2), 1)
+                if (print_month, print_day) < (bmonth, bday):
+                    expected_age -= 1
+            if 0 <= expected_age <= 120:
+                rec['age'] = str(expected_age)
+
+    # 5. Nationality & Household Status (`สัญชาติ ... ศาสนา ...`, `สถานภาพในบ้าน ผู้อาศัย/เจ้าบ้าน`)
+    for idx, l in enumerate(lines):
+        if cid_line_idx != -1 and idx <= cid_line_idx:
+            continue
+        if any(k in l for k in ('ชื่อบิดา', 'ซือบิดา', 'ข้อบัดา', 'ชื่อมารดา', 'ซีอมารดา')):
+            break
+        if any(k in l for k in ('สัญชาติ', 'ลัญชาติ', 'ลสัญชาติ')):
+            for n_cand in ('ไร้สัญชาติ', 'เวียดนาม', 'กัมพูชา', 'ไทย', 'จีน', 'ม้ง', 'พม่า', 'ลาว'):
+                if n_cand in l:
+                    rec['nat'] = n_cand
+                    break
+        if any(k in l for k in ('สถานภาพ', 'เจ้าบ้าน', 'ผู้อาศัย', 'ผู้ขออาศัย', 'หัวหน้าครอบครัว')):
+            if 'เจ้าบ้าน' in l:
+                rec['status'] = 'เจ้าบ้าน'
+            elif 'หัวหน้าครอบครัว' in l:
+                rec['status'] = 'หัวหน้าครอบครัว'
+            elif 'ผู้อาศัย' in l or 'ผู้ขออาศัย' in l:
+                rec['status'] = 'ผู้อาศัย'
+
+    # 6. Father & Mother (in ท.ร.12: Father comes FIRST, Mother SECOND; CIDs are on separate lines below each name)
+    father_name_idx = -1
+    mother_name_idx = -1
+    for idx, l in enumerate(lines):
+        if any(k in l for k in ('ตามทะเบียนบ้าน', 'สถานที่เกิด', 'สถานทีเกิด', 'สถานทิเกิด')):
+            break
+        if father_name_idx == -1 and re.match(r'^[ชซข]+[ิีึืุู]*[่้๊๋]?[อือ้]*\s*(?:บิดา|บัดา|บดา|บิตา|ปิดา)', l):
+            father_name_idx = idx
+            fn, fc, fnat = parse_single_parent_line(re.sub(r'^[ชซข]+[ิีึืุู]*[่้๊๋]?[อือ้]*\s*(?:บิดา|บัดา|บดา|บิตา|ปิดา)[\s:\.]*', '', l))
+            rec['father_name'] = fn
+            rec['father_nat'] = fnat
+            if fc and fc != '-':
+                rec['father_cid'] = fc
+            continue
+        if any(k in l for k in ('ของบิดา', 'ของบิดจา', 'ของบิตา')):
+            fc = extract_cid_from_str(l)
+            if fc:
+                rec['father_cid'] = fc
+            continue
+        if mother_name_idx == -1 and re.match(r'^[ชซข]+[ิีึืุู]*[่้๊๋]?[อือ้]*\s*(?:มารดา|มารคา)', l):
+            mother_name_idx = idx
+            mn, mc, mnat = parse_single_parent_line(re.sub(r'^[ชซข]+[ิีึืุู]*[่้๊๋]?[อือ้]*\s*(?:มารดา|มารคา)[\s:\.]*', '', l))
+            rec['mother_name'] = mn
+            rec['mother_nat'] = mnat
+            if mc and mc != '-':
+                rec['mother_cid'] = mc
+            continue
+        if any(k in l for k in ('ของมารดา', 'ของมารคา')):
+            mc = extract_cid_from_str(l)
+            if mc:
+                rec['mother_cid'] = mc
+            continue
+
+    # 7. Current Registered Address (`ที่อยู่ตามทะเบียนบ้านปัจจุบัน` ONLY — never `สถานที่เกิด` or `ย้ายมาจากบ้านเลขที่`!)
+    addr_line_idx = -1
+    for idx, l in enumerate(lines):
+        if any(k in l for k in ('ตามทะเบียนบ้าน', 'ทะเบียนบ้านปัจจุบัน', 'ทะเบียนบ้านบัจจุบัน', 'ทะเบียนบ้านบปัจจุบัน')):
+            addr_line_idx = idx
+            break
+
+    if addr_line_idx != -1:
+        raw_addr = lines[addr_line_idx]
+        if addr_line_idx + 1 < len(lines):
+            nxt = lines[addr_line_idx + 1].strip()
+            if (
+                nxt.startswith(('จ.', 'จังหวัด', 'กรุงเทพ'))
+                and 'จ.' not in raw_addr
+                and 'จังหวัด' not in raw_addr
+                and 'กรุงเทพ' not in raw_addr
+            ):
+                raw_addr = raw_addr + ' ' + nxt
+        # Strip ท.ร.12 label 'ที่อยู่ตามทะเบียนบ้านปัจจุบัน' (all OCR variants incl. 'บปัจจุบัน')
+        raw_addr = re.sub(
+            r'^(?:ที่อยู่|ทีอยู่|ทิอยู่|ทือยู่|ที่อยู|ทีอยู|ทิอยู|ทอยู่|ทอยู)?\s*ตามทะเบียนบ้าน[บป]+[ัุ]?จจุบัน[\s:\.]*',
+            '',
+            raw_addr.strip()
+        ).strip()
+        al = sanitize_house_and_address_line(raw_addr)
+        m_raw_sub = re.search(r'(?:^|\s)(ต\.|ตำบล|แขวง)\s*([^\s/]+)', al)
+        raw_sub_tok = m_raw_sub.group(2).rstrip('.,:-') if m_raw_sub else ''
+        raw_dist_search = al[m_raw_sub.end():] if m_raw_sub else al
+        m_raw_dist = re.search(r'(?:^|\s)(อ\.|อำเภอ|เขต)\s*([^\s/]+)', raw_dist_search)
+        raw_dist_tok = m_raw_dist.group(2).rstrip('.,:-') if m_raw_dist else ''
+
+        comp = parse_address_components(al)
+        if raw_sub_tok and comp.get('subdistrict') and raw_sub_tok != comp['subdistrict']:
+            al = al.replace(f"{m_raw_sub.group(1)}{raw_sub_tok}", f"{m_raw_sub.group(1)}{comp['subdistrict']}", 1)
+            al = al.replace(f"{m_raw_sub.group(1)} {raw_sub_tok}", f"{m_raw_sub.group(1)} {comp['subdistrict']}", 1)
+        if raw_dist_tok and comp.get('district') and raw_dist_tok != comp['district']:
+            al = al.replace(f"{m_raw_dist.group(1)}{raw_dist_tok}", f"{m_raw_dist.group(1)}{comp['district']}", 1)
+            al = al.replace(f"{m_raw_dist.group(1)} {raw_dist_tok}", f"{m_raw_dist.group(1)} {comp['district']}", 1)
+        # Also propagate normalized province spelling back into full address line (e.g. 'จ.สูพรรณบุรี' -> 'จ.สุพรรณบุรี')
+        m_raw_prov = re.search(r'(?:^|\s)(จ\.|จังหวัด)\s*([^\s/]+)\s*$', al)
+        if m_raw_prov and comp.get('province') and m_raw_prov.group(2) != comp['province']:
+            al = al[:m_raw_prov.start(2)] + comp['province']
+        rec['address'] = al
+        rec.update(comp)
+
+        # Derive registration office from verified district & province
+        if rec['district']:
+            if rec['province'] == 'กรุงเทพมหานคร':
+                rec['reg_office'] = f"ท้องถิ่นเขต{rec['district']}"
+            else:
+                rec['reg_office'] = f"อำเภอ{rec['district']}"
+
+    # 8. Move-in date (`ย้ายเข้ามาอยู่เมื่อวันที่ ...`)
+    for l in lines:
+        if any(k in l for k in ('ย้ายเข้ามาอยู่', 'ยายเขามาอยู่', 'เข้ามาอยู่เมื่อ', 'เขามาอยู่เมือ')):
+            ml = re.sub(r'[\|:]', ' ', l)
+            m_dt = re.search(DATE_FLEX_PATTERN, ml)
+            if m_dt:
+                rec['move_date'] = sanitize_thai_date(f"{m_dt.group(1)} {m_dt.group(2)} {m_dt.group(3)}")
+                break
+
+    # 9. Additional remarks (`บันทึกเพิ่มเติม`)
+    for idx, l in enumerate(lines):
+        if any(k in l for k in ('บุคคลนี้', 'บุคคลนี', 'บูคคลนี้', 'บูคคลนี', 'ภูมิลำเนา')):
+            ps = re.sub(r'^(?:บันทึกเพิ่มเติม|บนทกเพมเตม|บนทกเพ่มเตม)[\s:\.]*', '', l.strip()).strip()
+            ps = re.sub(r'^ย(?=บุคคล)', '', ps)
+            ps = ps.replace('บุคคลนีอยู่', 'บุคคลนี้อยู่').replace('บุคคลนีมี', 'บุคคลนี้มี').replace('บูคคลนี้', 'บุคคลนี้').replace('บูคคลนี', 'บุคคลนี้').replace('ในบ้านนี', 'ในบ้านนี้').replace('ในบ้านนี้้', 'ในบ้านนี้')
+            if idx + 1 < len(lines) and lines[idx + 1].strip().startswith('แต่ไม่สามารถ'):
+                ps = f"{ps} {lines[idx + 1].strip()}"
+            ps = re.sub(r'[\s\.,;:]+$', '', ps).strip()
+            rec['person_status'] = ps
+            break
+
+    if not rec['cid'] and not rec['full_name'] and not rec['address']:
+        return None
+    return rec
+
+
 def parse_civil_lines(raw_lines, page_num=1):
     """
-    Structural parser for Thai Civil Registration (ท.ร.14/1) from OCR or digital lines.
+    Structural parser for Thai Civil Registration (ท.ร.14/1 and ท.ร.12) from OCR or digital lines.
     Eliminates watermark interference, parent shifting, and date/age confusion.
     Returns None if the page is blank.
     """
     lines = [clean_thai_text(l) for l in raw_lines if clean_thai_text(l)]
     if not lines:
         return None
+
+    # Auto-detect & route Form ท.ร. 12 (แบบรับรองข้อมูลทะเบียนประวัติราษฎร)
+    if _is_tr12_lines(lines):
+        return _parse_tr12_lines(lines, page_num=page_num)
 
     rec = {
         'no': page_num,
@@ -1376,15 +1739,15 @@ def _ocr_cid_hid_strip(page, rotate180=False):
 
 def _ocr_parent_cids_strip(page, rotate180=False):
     """
-    Targeted 300 DPI numeric OCR on the parent CID region (y=265..375, x=170..405)
+    Targeted 300 DPI numeric OCR on the parent CID region (y=260..395, x=170..405)
     whenever mother_cid or father_cid fails official Thai Mod-11 checksum.
-    Returns (mother_cid_cand, father_cid_cand).
+    Covers both ท.ร.14/1 and ท.ร.12 parent CID rows.
     """
     rect = page.rect
     if rotate180:
-        clip_rect = fitz.Rect(max(rect.width - 405, 40), max(rect.height - 375, 50), max(rect.width - 170, 220), max(rect.height - 265, 120))
+        clip_rect = fitz.Rect(max(rect.width - 405, 40), max(rect.height - 395, 50), max(rect.width - 170, 220), max(rect.height - 260, 120))
     else:
-        clip_rect = fitz.Rect(170, 265, min(405, rect.width - 20), min(375, rect.height - 50))
+        clip_rect = fitz.Rect(170, 260, min(405, rect.width - 20), min(395, rect.height - 50))
     pix = page.get_pixmap(dpi=300, colorspace=fitz.csGRAY, clip=clip_rect)
     img = Image.frombytes("L", [pix.width, pix.height], pix.samples)
     if rotate180:
@@ -1418,9 +1781,9 @@ def _ocr_house_number_strip(page, current_addr_no='', rotate180=False):
     """
     rect = page.rect
     if rotate180:
-        clip_rect = fitz.Rect(15, max(rect.height - 430, 50), max(rect.width - 20, 200), max(rect.height - 335, 120))
+        clip_rect = fitz.Rect(15, max(rect.height - 465, 50), max(rect.width - 20, 200), max(rect.height - 335, 120))
     else:
-        clip_rect = fitz.Rect(20, 335, max(rect.width - 15, 200), min(430, rect.height - 50))
+        clip_rect = fitz.Rect(20, 335, max(rect.width - 15, 200), min(465, rect.height - 50))
     pix = page.get_pixmap(dpi=300, colorspace=fitz.csGRAY, clip=clip_rect)
     img = Image.frombytes("L", [pix.width, pix.height], pix.samples)
     if rotate180:
@@ -1438,8 +1801,11 @@ def _ocr_house_number_strip(page, current_addr_no='', rotate180=False):
             if not ln_s:
                 continue
             if any(k in ln_s for k in ('หมู่', 'ถนน', 'ซอย', 'ตรอก', 'ต.', 'ตำบล', 'แขวง', 'อ.', 'เขต', 'จ.')):
-                # Strip leading Certified label or Latin misread of 'ที่อยู่' (e.g. 'nal', 'nag', 'nat]')
+                if any(skip_k in ln_s for skip_k in ('สถานที่เกิด', 'สถานทีเกิด', 'สถานทิเกิด', 'ย้ายมาจาก')):
+                    continue
+                # Strip leading Certified / ท.ร.12 label or Latin misread of 'ที่อยู่' (e.g. 'nal', 'nag', 'nat]')
                 ln_s = re.sub(r'^(?:ที่อยู่|ทีอยู่|ทิอยู่|ทือยู่|ที่อยู|ทีอยู|ทิอยู|ทอยู่|[A-Za-z\[\]\(\)\.,:;\-]+)[\s:\.]*', '', ln_s).strip()
+                ln_s = re.sub(r'^ตามทะเบียนบ้าน[บป]+[ัุ]?จจุบัน[\s:\.]*', '', ln_s).strip()
                 ln_s = sanitize_house_and_address_line(ln_s)
                 m_no = re.match(r'^(?:ทะเบียนบ้านกลาง\s+)?(\d+(?:/\d+)?)(?=\s|$)', ln_s)
                 if m_no:
@@ -1521,9 +1887,10 @@ def _merge_civil_records(base, alt):
 def _needs_recovery(rec):
     if rec is None:
         return True
+    is_tr12 = (rec.get('form_type') == 'TR12')
     if not is_valid_thai_cid(rec.get('cid')):
         return True
-    if not is_valid_thai_hid(rec.get('hid')):
+    if not is_tr12 and not is_valid_thai_hid(rec.get('hid')):
         return True
     if _has_invalid_parent_cid(rec):
         return True
@@ -1562,10 +1929,11 @@ def _recover_civil_page(page, page_num, rec, primary_profile='STANDARD'):
 
     # Step 2: Full-page `tha_best` recovery at 300 DPI ONLY if core fields/CID/HID are missing or vowel-garbled
     bad_parent_labels = ('ชื่อ', 'ชชื่อ', 'ขชื่อ', 'ชซื้อ', 'ชซีอ', 'ชีอ', 'ชีือ', 'ขีือ', 'ขีอ', 'ซีือ', 'ซีอ', 'มารดา', 'บิดา')
+    is_tr12 = bool(rec and rec.get('form_type') == 'TR12')
     needs_full_reocr = (
         rec is None
         or not is_valid_thai_cid(rec.get('cid'))
-        or not is_valid_thai_hid(rec.get('hid'))
+        or (not is_tr12 and not is_valid_thai_hid(rec.get('hid')))
         or not rec.get('full_name') or not rec.get('dob') or not rec.get('address')
         or not rec.get('mother_name') or not rec.get('father_name')
         or _has_vowelless_thai_garble(rec.get('full_name'))
@@ -1588,12 +1956,13 @@ def _recover_civil_page(page, page_num, rec, primary_profile='STANDARD'):
             rec = _merge_civil_records(rec, rec2)
 
     # Step 3: Targeted high-res numeric strip for missing/checksum-invalid CID or HID
-    if rec is not None and (not is_valid_thai_cid(rec.get('cid')) or not is_valid_thai_hid(rec.get('hid'))):
+    is_tr12 = bool(rec and rec.get('form_type') == 'TR12')
+    if rec is not None and (not is_valid_thai_cid(rec.get('cid')) or (not is_tr12 and not is_valid_thai_hid(rec.get('hid')))):
         try:
             scid, shid = _ocr_cid_hid_strip(page, rotate180=rotated)
             if scid and (not rec.get('cid') or (not is_valid_thai_cid(rec.get('cid')) and is_valid_thai_cid(scid))):
                 rec['cid'] = scid
-            if shid and (not rec.get('hid') or (not is_valid_thai_hid(rec.get('hid')) and is_valid_thai_hid(shid))):
+            if not is_tr12 and shid and (not rec.get('hid') or (not is_valid_thai_hid(rec.get('hid')) and is_valid_thai_hid(shid))):
                 rec['hid'] = shid
         except Exception:
             pass

@@ -461,14 +461,16 @@ def verify_excel_against_pdf(pdf_paths, excel_path, doc_type='auto', orig_names_
             elif not extractor.is_valid_thai_cid(cid):
                 _add_issue('error', seq, erow, pdf_pg_lbl, cid, name, 'เลขประจำตัวประชาชน', cid, matched_pdf.get('cid') if matched_pdf else '-', 'เลขบัตรประชาชน 13 หลักไม่ผ่านการตรวจสอบ Checksum (อาจมีตัวเลขผิด)')
 
-            # 3. Check HID Mod-11 & cross-check
+            # 3. Check HID Mod-11 & cross-check (skip empty HID check for ท.ร.12 which does not have a house registration ID)
             hid = er['hid']
             pdf_hid = matched_pdf.get('hid', '') if matched_pdf else ''
+            is_tr12_row = bool(matched_pdf and matched_pdf.get('form_type') == 'TR12')
             if not hid or hid == '-':
-                _add_issue('error', seq, erow, pdf_pg_lbl, cid, name, 'รหัสประจำบ้าน', hid, pdf_hid, 'รหัสประจำบ้านว่าง')
+                if not is_tr12_row:
+                    _add_issue('error', seq, erow, pdf_pg_lbl, cid, name, 'รหัสประจำบ้าน', hid, pdf_hid, 'รหัสประจำบ้านว่าง')
             elif not extractor.is_valid_thai_hid(hid):
                 _add_issue('error', seq, erow, pdf_pg_lbl, cid, name, 'รหัสประจำบ้าน', hid, pdf_hid, 'รหัสประจำบ้าน 11 หลักไม่ผ่านการตรวจสอบ Checksum (อาจมีตัวเลขผิด)')
-            elif pdf_hid and _digits_only(hid) != _digits_only(pdf_hid) and extractor.is_valid_thai_hid(pdf_hid):
+            elif pdf_hid and pdf_hid != '-' and _digits_only(hid) != _digits_only(pdf_hid) and extractor.is_valid_thai_hid(pdf_hid):
                 _add_issue('error', seq, erow, pdf_pg_lbl, cid, name, 'รหัสประจำบ้าน', hid, pdf_hid, 'รหัสประจำบ้านใน Excel ไม่ตรงกับที่อ่านได้จาก PDF')
 
             # 4. Check Name (STRICT exact-character comparison preserving every Thai vowel & tone mark!)
