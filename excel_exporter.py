@@ -26,7 +26,8 @@ def export_records_to_excel(records, output_path):
         'ลำดับ', 'เลขประจำตัวประชาชน', 'รหัสประจำบ้าน', 'ชื่อ-นามสกุล', 'เพศ',
         'สัญชาติ', 'วันเดือนปีเกิด', 'อายุ', 'สถานภาพ', 'มารดา', 'เลขบัตรมารดา',
         'สัญชาติมารดา', 'บิดา', 'เลขบัตรบิดา', 'สัญชาติบิดา', 'ที่อยู่ตามทะเบียนบ้าน',
-        'สำนักทะเบียน', 'วันที่แจ้ง/ย้ายเข้า', 'สำนักทะเบียนที่ออก', 'วันที่พิมพ์'
+        'สำนักทะเบียน', 'วันที่แจ้ง/ย้ายเข้า', 'สำนักทะเบียนที่ออก', 'วันที่พิมพ์',
+        'บันทึกเพิ่มเติม'
     ]
     ws1.append(headers1)
     
@@ -57,7 +58,8 @@ def export_records_to_excel(records, output_path):
             r.get('reg_office', ''),
             r.get('move_date', ''),
             r.get('issue_office', ''),
-            r.get('print_date', '')
+            r.get('print_date', ''),
+            r.get('person_status', '')
         ])
         
     # Setup Sheet 2
@@ -67,7 +69,8 @@ def export_records_to_excel(records, output_path):
         'มารดา', 'เลขบัตรมารดา', 'สัญชาติมารดา',
         'บิดา', 'เลขบัตรบิดา', 'สัญชาติบิดา',
         'บ้านเลขที่', 'หมู่ที่', 'ซอย', 'ถนน', 'ตำบล/แขวง', 'อำเภอ/เขต', 'จังหวัด',
-        'สำนักทะเบียน', 'วันที่แจ้ง/ย้ายเข้า', 'สำนักทะเบียนที่ออก', 'วันที่พิมพ์'
+        'สำนักทะเบียน', 'วันที่แจ้ง/ย้ายเข้า', 'สำนักทะเบียนที่ออก', 'วันที่พิมพ์',
+        'บันทึกเพิ่มเติม'
     ]
     ws2.append(headers2)
     
@@ -100,7 +103,8 @@ def export_records_to_excel(records, output_path):
             r.get('reg_office', ''),
             r.get('move_date', ''),
             r.get('issue_office', ''),
-            r.get('print_date', '')
+            r.get('print_date', ''),
+            r.get('person_status', '')
         ])
         
     for ws in [ws1, ws2]:
@@ -110,13 +114,20 @@ def export_records_to_excel(records, output_path):
             cell.font = header_font
             cell.alignment = center_align
         
+        remark_fill = PatternFill(start_color='EBF1DE', end_color='EBF1DE', fill_type='solid')
+        deceased_font = Font(name='Segoe UI', size=10, bold=True, color='9C0006')
         for row in ws.iter_rows(min_row=2, max_row=ws.max_row, min_col=1, max_col=ws.max_column):
             ws.row_dimensions[row[0].row].height = 22
+            remark_val = str(row[-1].value or '').strip()
+            has_remark = bool(remark_val)
+            is_deceased_row = ('ตาย' in remark_val or 'จำหน่าย' in remark_val)
             for cell in row:
-                cell.font = data_font
+                cell.font = deceased_font if (is_deceased_row and cell.column == ws.max_column) else data_font
                 cell.border = data_border
+                if has_remark:
+                    cell.fill = remark_fill
                 val_str = str(cell.value or '')
-                if cell.column == 1 or len(val_str) <= 6 or cell.column in [5, 6, 8, 9, 11, 12, 14, 15]:
+                if cell.column == 1 or (cell.column != ws.max_column and len(val_str) <= 6) or cell.column in [5, 6, 8, 9, 11, 12, 14, 15]:
                     cell.alignment = center_align
                 else:
                     cell.alignment = left_align

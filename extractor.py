@@ -13,8 +13,13 @@ import subprocess
 import tempfile
 import io
 import gc
+import threading
 from PIL import Image
 import pytesseract
+try:
+    from pytesseract import Output as _TESS_OUTPUT
+except Exception:
+    _TESS_OUTPUT = None
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 os.environ.setdefault('OMP_THREAD_LIMIT', '1')
@@ -99,6 +104,9 @@ MILITARY_RANKS = (
     'ด.ต.หญิง', 'ร.ต.ต.หญิง', 'ร.ต.ท.หญิง', 'ร.ต.อ.หญิง', 'พ.ต.ต.หญิง', 'พ.ต.ท.หญิง', 'พ.ต.อ.หญิง',
     'ร.ต.หญิง', 'ร.ท.หญิง', 'ร.อ.หญิง', 'พ.ต.หญิง', 'พ.ท.หญิง', 'พ.อ.หญิง',
     'จ.ส.ต.', 'จ.ส.ท.', 'จ.ส.อ.', 'ส.ต.ต.', 'ส.ต.ท.', 'ส.ต.อ.',
+    'พ.จ.อ.หญิง', 'พ.จ.ท.หญิง', 'พ.จ.ต.หญิง', 'พ.อ.อ.หญิง', 'พ.อ.ท.หญิง', 'พ.อ.ต.หญิง',
+    'พ.จ.อ.', 'พ.จ.ท.', 'พ.จ.ต.', 'พ.อ.อ.', 'พ.อ.ท.', 'พ.อ.ต.',
+    'จ.อ.หญิง', 'จ.ท.หญิง', 'จ.ต.หญิง', 'จ.อ.', 'จ.ท.', 'จ.ต.',
     'ด.ต.', 'ส.ต.', 'ส.ท.', 'ส.อ.',
     'ร.ต.ต.', 'ร.ต.ท.', 'ร.ต.อ.', 'พ.ต.ต.', 'พ.ต.ท.', 'พ.ต.อ.',
     'ร.ต.', 'ร.ท.', 'ร.อ.', 'พ.ต.', 'พ.ท.', 'พ.อ.',
@@ -207,6 +215,9 @@ KNOWN_TITLES = [
     'ด.ต.หญิง', 'ร.ต.ต.หญิง', 'ร.ต.ท.หญิง', 'ร.ต.อ.หญิง', 'พ.ต.ต.หญิง', 'พ.ต.ท.หญิง', 'พ.ต.อ.หญิง',
     'ร.ต.หญิง', 'ร.ท.หญิง', 'ร.อ.หญิง', 'พ.ต.หญิง', 'พ.ท.หญิง', 'พ.อ.หญิง',
     'จ.ส.ต.', 'จ.ส.ท.', 'จ.ส.อ.', 'ส.ต.ต.', 'ส.ต.ท.', 'ส.ต.อ.',
+    'พ.จ.อ.หญิง', 'พ.จ.ท.หญิง', 'พ.จ.ต.หญิง', 'พ.อ.อ.หญิง', 'พ.อ.ท.หญิง', 'พ.อ.ต.หญิง',
+    'พ.จ.อ.', 'พ.จ.ท.', 'พ.จ.ต.', 'พ.อ.อ.', 'พ.อ.ท.', 'พ.อ.ต.',
+    'จ.อ.หญิง', 'จ.ท.หญิง', 'จ.ต.หญิง', 'จ.อ.', 'จ.ท.', 'จ.ต.',
     'ด.ต.', 'ส.ต.', 'ส.ท.', 'ส.อ.',
     'ร.ต.ต.', 'ร.ต.ท.', 'ร.ต.อ.', 'พ.ต.ต.', 'พ.ต.ท.', 'พ.ต.อ.',
     'ร.ต.', 'ร.ท.', 'ร.อ.', 'พ.ต.', 'พ.ท.', 'พ.อ.',
@@ -477,12 +488,16 @@ def _sanitize_thai_person_token(tok):
     s = re.sub(r'[ิี]{2,}', 'ี', s)
     s = s.replace('ชซ', 'ช').replace('ซช', 'ช')
     s = s.replace('เกรยง', 'เกรียง')
+    s = s.replace('สมพงศค์', 'สมพงศ์')
     if s == 'ซรินทร์':
         s = 'ชรินทร์'
     elif s == 'เสงียม':
         s = 'เสงี่ยม'
     # Common dropped Karan (์) at end of Thai names/surnames
-    for bad_end, good_end in [('ศักดิ', 'ศักดิ์'), ('สวัสดิ', 'สวัสดิ์'), ('อินทร', 'อินทร์'), ('ลักษณ', 'ลักษณ์'), ('รัตน', 'รัตน์')]:
+    for bad_end, good_end in [
+        ('ศักดิ', 'ศักดิ์'), ('สวัสดิ', 'สวัสดิ์'), ('อินทร', 'อินทร์'),
+        ('ลักษณ', 'ลักษณ์'), ('รัตน', 'รัตน์'), ('ประสิทธิ', 'ประสิทธิ์'),
+    ]:
         if s.endswith(bad_end) and len(s) >= len(bad_end):
             s = s[:-len(bad_end)] + good_end
             break
@@ -869,6 +884,95 @@ def parse_single_parent_line(line):
     return name, cid, nat
 
 
+_REMARK_LINE_KEYS = (
+    'บุคคลนี้', 'บุคคลนี', 'บุคคลน', 'บูคคล', 'บคคล',
+    'ภูมิลำเนา', 'ภูมิลําเนา', 'ภูมลา',
+    'จำหน่าย', 'จําหน่าย', 'จาหนาย', 'จําหนาย',
+    'เนื่องจากตาย', 'เนองจากตาย', 'จากตาย',
+    'ทะเบียนบ้านกลาง', 'ย้ายออก', 'สาบสูญ', 'เพิกถอน', 'บันทึกเพิ่มเติม',
+)
+_DECEASED_LINE_KEYS = ('เนื่องจากตาย', 'เนองจากตาย', 'จากตาย', 'ตาย', 'จำหน่ายชื่อ', 'จําหน่ายชื่อ', 'ถูกจำหน่าย', 'ถูกจําหน่าย', 'ถูกจาหนาย', 'ถูกจําหนาย')
+
+_FUZZY_THAI_MONTHS = [
+    (r'มก[รค]าคม|มกรา[คด]ม', 'มกราคม'),
+    (r'กุมภาพ[ันน][ธ์ธธิ]*|กมภาพ[ันน][ธ์ธธิ]*', 'กุมภาพันธ์'),
+    (r'มีนาคม|มนาคม', 'มีนาคม'),
+    (r'เมษายน', 'เมษายน'),
+    (r'พฤษภาคม|พฤษภคม', 'พฤษภาคม'),
+    (r'มิถุนายน|มถุนายน|มฤุนายน|มิฤุนายน|มถนายน', 'มิถุนายน'),
+    (r'กรกฎาคม|กรกฏาคม', 'กรกฎาคม'),
+    (r'สิงหาคม|สงหาคม', 'สิงหาคม'),
+    (r'กันยายน|กนยายน', 'กันยายน'),
+    (r'ตุลาคม|ตลาคม', 'ตุลาคม'),
+    (r'พฤศจิกายน|พฤศจกายน|พฤศจิกาบน', 'พฤศจิกายน'),
+    (r'ธันวาคม|ธนวาคม|ธันจาคม|ธันวจาคม', 'ธันวาคม'),
+]
+
+
+def _extract_fuzzy_thai_date(text):
+    """Extracts a Thai Buddhist date even when month vowels are dropped by OCR (e.g. 'มถุนายน', 'พฤศจกายน', 'ธนวาคม')."""
+    if not text:
+        return ''
+    s = re.sub(r'[\|:]', ' ', str(text).translate(THAI_DIGIT_TRANS))
+    for pat, canonical in _FUZZY_THAI_MONTHS:
+        s = re.sub(pat, canonical, s)
+    m = re.search(DATE_FLEX_PATTERN, s)
+    if m:
+        return sanitize_thai_date(f"{m.group(1)} {m.group(2)} {m.group(3)}")
+    m2 = re.search(rf'(\d{{1,2}})\s*({MONTHS_REGEX})\s*(\d{{4}})', s)
+    if m2:
+        return sanitize_thai_date(f"{m2.group(1)} {m2.group(2)} {m2.group(3)}")
+    return ''
+
+
+def _normalize_person_remark(raw_remark):
+    """
+    Normalizes the 'บันทึกเพิ่มเติม' remark line for both ท.ร.14/1 and ท.ร.12:
+    - Ordinary living resident ('บุคคลนี้มีภูมิลำเนาอยู่ในบ้านนี้') -> returns '' (empty, so special/deceased cases stand out clearly)
+    - Deceased ('ถูกจำหน่ายชื่อจากทะเบียนบ้านเนื่องจากตาย เมื่อ ...') -> returns clean official DOPA text with verified date
+    - Central house reg / moved out / missing / other special remarks -> returns cleaned full Thai remark
+    """
+    if not raw_remark:
+        return ''
+    s = clean_thai_text(raw_remark)
+    s = re.sub(r'^(?:บันทึกเพิ่มเติม|บนทกเพมเตม|บนทกเพ่มเตม)[\s:\.]*', '', s).strip()
+    s = re.sub(r'^[^ก-๙]+', '', s).strip()
+    s = re.sub(r'^ย(?=บุคคล)', '', s)
+    if not s:
+        return ''
+
+    # Ordinary living resident -> leave empty so deceased/special entries stand out immediately in Excel
+    if (
+        any(k in s for k in ('ภูมิลำเนาอยู่ในบ้าน', 'ภูมิลําเนาอยู่ในบ้าน', 'ภูมลาเนาอยู่ในบ้าน', 'ภูมลา เนาอยู่ในบ้าน'))
+        and not any(dk in s for dk in ('ตาย', 'จำหน่าย', 'จําหน่าย', 'จาหนาย', 'จําหนาย', 'ทะเบียนบ้านกลาง', 'ย้ายออก', 'สาบสูญ', 'เพิกถอน'))
+    ):
+        return ''
+
+    # Deceased: reconstruct clean official DOPA wording + exact date
+    if any(k in s for k in ('ตาย', 'เนื่องจากตาย', 'เนองจากตาย', 'จากตาย')) and any(k in s for k in ('จำหน่าย', 'จําหน่าย', 'จาหนาย', 'จําหนาย', 'ถูกจ', 'บุคคล', 'บูคคล', 'ทะเบียน', 'ทะเบยน')):
+        dt = _extract_fuzzy_thai_date(s)
+        if dt:
+            return f"บุคคลนี้ถูกจำหน่ายชื่อจากทะเบียนบ้านเนื่องจากตาย เมื่อ {dt}"
+        return "บุคคลนี้ถูกจำหน่ายชื่อจากทะเบียนบ้านเนื่องจากตาย"
+
+    # Central House Registration (ทะเบียนบ้านกลาง)
+    if 'ทะเบียนบ้านกลาง' in s:
+        if 'ไม่สามารถยืนยัน' in s or 'อ้างอิง' in s:
+            return "บุคคลนี้อยู่ในทะเบียนบ้านกลางสามารถใช้เป็นหลักฐานอ้างอิงรายการบุคคลได้ แต่ไม่สามารถยืนยันที่อยู่ได้"
+        dt = _extract_fuzzy_thai_date(s)
+        if dt:
+            return f"บุคคลนี้อยู่ในทะเบียนบ้านกลาง เมื่อ {dt}"
+        return "บุคคลนี้อยู่ในทะเบียนบ้านกลาง"
+
+    # Moved out / general deletion from house registration
+    if any(k in s for k in ('ย้ายออก', 'จำหน่ายชื่อ', 'จําหน่ายชื่อ', 'ถูกจำหน่าย', 'ถูกจําหน่าย', 'ถูกจาหนาย', 'สาบสูญ', 'เพิกถอน')):
+        s = s.replace('บุคคลนี', 'บุคคลนี้').replace('บุคคลนี้้', 'บุคคลนี้').replace('บูคคล', 'บุคคล')
+        s = re.sub(r'[\s\.,;:]+$', '', s).strip()
+        return s
+
+    return ''
+
+
 def _is_tr12_lines(lines):
     """Detects Thai Civil Registration Form ท.ร. 12 (แบบรับรองข้อมูลทะเบียนประวัติราษฎร)."""
     full = '\n'.join(lines)
@@ -1001,6 +1105,8 @@ def _parse_tr12_lines(lines, page_num=1):
             name_part = re.sub(r'\s+\.\s*$', '', name_part)
             name_part = re.sub(r'\s+', ' ', name_part).strip()
 
+            # Normalize dot-dropped rank prefixes (e.g. 'จ.อ จักรี' -> 'จ.อ. จักรี')
+            name_part = re.sub(r'^(จ\.อ|จ\.ท|จ\.ต|ส\.อ|ส\.ท|ส\.ต|ร\.อ|ร\.ท|ร\.ต|พ\.อ|พ\.ท|พ\.ต|ด\.ต)\s+(?=[ก-ฮ])', r'\1. ', name_part)
             matched_t = ''
             for t in KNOWN_TITLES:
                 if name_part.startswith(t):
@@ -1203,14 +1309,11 @@ def _parse_tr12_lines(lines, page_num=1):
 
     # 9. Additional remarks (`บันทึกเพิ่มเติม`)
     for idx, l in enumerate(lines):
-        if any(k in l for k in ('บุคคลนี้', 'บุคคลนี', 'บูคคลนี้', 'บูคคลนี', 'ภูมิลำเนา')):
-            ps = re.sub(r'^(?:บันทึกเพิ่มเติม|บนทกเพมเตม|บนทกเพ่มเตม)[\s:\.]*', '', l.strip()).strip()
-            ps = re.sub(r'^ย(?=บุคคล)', '', ps)
-            ps = ps.replace('บุคคลนีอยู่', 'บุคคลนี้อยู่').replace('บุคคลนีมี', 'บุคคลนี้มี').replace('บูคคลนี้', 'บุคคลนี้').replace('บูคคลนี', 'บุคคลนี้').replace('ในบ้านนี', 'ในบ้านนี้').replace('ในบ้านนี้้', 'ในบ้านนี้')
+        if any(k in l for k in _REMARK_LINE_KEYS):
+            raw_ps = l.strip()
             if idx + 1 < len(lines) and lines[idx + 1].strip().startswith('แต่ไม่สามารถ'):
-                ps = f"{ps} {lines[idx + 1].strip()}"
-            ps = re.sub(r'[\s\.,;:]+$', '', ps).strip()
-            rec['person_status'] = ps
+                raw_ps = f"{raw_ps} {lines[idx + 1].strip()}"
+            rec['person_status'] = _normalize_person_remark(raw_ps)
             break
 
     if not rec['cid'] and not rec['full_name'] and not rec['address']:
@@ -1288,7 +1391,7 @@ def parse_civil_lines(raw_lines, page_num=1):
             status_line_idx = idx
             continue
 
-        if person_status_idx == -1 and any(k in l for k in ['บุคคลนี้', 'ภูมิลำเนา', 'จำหน่ายชื่อ']):
+        if person_status_idx == -1 and any(k in l for k in _REMARK_LINE_KEYS):
             person_status_idx = idx
             continue
 
@@ -1366,6 +1469,8 @@ def parse_civil_lines(raw_lines, page_num=1):
             name_part = re.sub(r'[^ก-๙\.\s]', '', name_part).strip()
             name_part = re.sub(r'\s+', ' ', name_part)
 
+            # Normalize dot-dropped rank prefixes (e.g. 'จ.อ จักรี' -> 'จ.อ. จักรี')
+            name_part = re.sub(r'^(จ\.อ|จ\.ท|จ\.ต|ส\.อ|ส\.ท|ส\.ต|ร\.อ|ร\.ท|ร\.ต|พ\.อ|พ\.ท|พ\.ต|ด\.ต)\s+(?=[ก-ฮ])', r'\1. ', name_part)
             matched_t = ''
             for t in KNOWN_TITLES:
                 if name_part.startswith(t):
@@ -1445,7 +1550,14 @@ def parse_civil_lines(raw_lines, page_num=1):
             if m_py and 2560 <= int(m_py.group(1)) <= 2575:
                 print_year = int(m_py.group(1))
 
-    is_deceased = any('จำหน่ายชื่อ' in ln for ln in lines)
+    is_deceased = any(any(dk in ln for dk in _DECEASED_LINE_KEYS) for ln in lines)
+    if person_status_idx != -1:
+        raw_ps = lines[person_status_idx]
+        if person_status_idx + 1 < len(lines) and lines[person_status_idx + 1].strip().startswith(('แต่ไม่สามารถ', 'เมื่อ', 'เมือ', 'เมอ')):
+            raw_ps = f"{raw_ps} {lines[person_status_idx + 1].strip()}"
+        rec['person_status'] = _normalize_person_remark(raw_ps)
+        if 'ตาย' in rec['person_status'] or 'จำหน่าย' in rec['person_status']:
+            is_deceased = True
 
     # 4. Parse DOB, Age, Status from status_line_idx
     if status_line_idx != -1:
@@ -1638,11 +1750,11 @@ def _select_adaptive_lut(hist, total_pixels):
     return _LUT_STANDARD, 'STANDARD'
 
 
-def _prepare_civil_page_for_ocr(page, dpi=300, lut=None, rotate180=False, return_profile=False):
+def _prepare_civil_page_for_ocr(page, dpi=300, lut=None, rotate180=False, return_profile=False, return_raw=False):
     """
     On the main thread (PyMuPDF thread-safe):
     1. Checks if page has native digital text. If so, returns ('text', native_text).
-    2. Renders the active body region at `dpi=260` (supporting 180° upside-down pages).
+    2. Renders the active body region at `dpi=300` (supporting 180° upside-down pages).
        Auto-detects color pink/magenta security paper (Certified ท.ร.14/1) and extracts the Red channel
        so pink Garuda watermarks vanish to pure white while preserving thin Thai vowel/tone strokes!
     3. Checks if page is blank (ink_pixels < 400 below gray 215). If blank, returns ('blank', None).
@@ -1650,6 +1762,8 @@ def _prepare_civil_page_for_ocr(page, dpi=300, lut=None, rotate180=False, return
     """
     native_text = page.get_text("text").strip()
     if len(native_text) > 30:
+        if return_raw:
+            return ('text', native_text, 'TEXT', None)
         return ('text', native_text, 'TEXT') if return_profile else ('text', native_text)
 
     rect = page.rect
@@ -1678,6 +1792,8 @@ def _prepare_civil_page_for_ocr(page, dpi=300, lut=None, rotate180=False, return
     # Count pixels darker than 215 so faint-toner scans are NEVER mistaken for blank pages
     ink_pixels = sum(hist[:215])
     if ink_pixels < 400:
+        if return_raw:
+            return ('blank', None, 'BLANK', None)
         return ('blank', None, 'BLANK') if return_profile else ('blank', None)
 
     if lut is not None:
@@ -1686,7 +1802,538 @@ def _prepare_civil_page_for_ocr(page, dpi=300, lut=None, rotate180=False, return
         active_lut, profile = _select_adaptive_lut(hist, pix_rgb.width * pix_rgb.height)
 
     img_clean = img.point(active_lut)
+    if return_raw:
+        return ('image', img_clean, profile, img)
     return ('image', img_clean, profile) if return_profile else ('image', img_clean)
+
+
+# ==============================================================================
+# 3-ENGINE THAI NEURAL CONSENSUS OCR (Tesseract tha + tha_best psm7 + PP-OCRv5 ONNX)
+# Dramatically eliminates Thai name/surname/parent spelling errors (ช/ซ, สุ/สู, tone marks, ฐ/ธ)
+# ==============================================================================
+_LUT_LINE_CLEAN = [0 if p <= 125 else (int((p - 125) * 255 / 60) if p <= 185 else 255) for p in range(256)]
+_LUT_NATURAL_LIST = [p if p <= 165 else (int(165 + (p - 165) * 90 / 30) if p <= 195 else 255) for p in range(256)]
+_PPOCR_LOCK = threading.Lock()
+_PPOCR_STATE = {'loaded': False, 'sess': None, 'in_name': None, 'charset': None, 'np': None}
+
+
+def _get_ppocr_thai_engine():
+    """Lazy-loads lightweight 7.5MB PP-OCRv5 Thai ONNX recognition model (pure Pillow+numpy+onnxruntime)."""
+    if _PPOCR_STATE['loaded']:
+        return _PPOCR_STATE['sess'], _PPOCR_STATE['in_name'], _PPOCR_STATE['charset'], _PPOCR_STATE['np']
+    with _PPOCR_LOCK:
+        if _PPOCR_STATE['loaded']:
+            return _PPOCR_STATE['sess'], _PPOCR_STATE['in_name'], _PPOCR_STATE['charset'], _PPOCR_STATE['np']
+        try:
+            import numpy as np
+            import onnxruntime as ort
+            model_dir = os.path.join(BASE_DIR, 'models', 'ppocrv5_thai')
+            rec_path = os.path.join(model_dir, 'th_rec.onnx')
+            dict_path = os.path.join(model_dir, 'th_dict.txt')
+            if os.path.exists(rec_path) and os.path.exists(dict_path):
+                with open(dict_path, 'r', encoding='utf-8') as f:
+                    chars = [ln.rstrip('\r\n') for ln in f]
+                charset = [''] + chars + [' ']
+                so = ort.SessionOptions()
+                so.intra_op_num_threads = 1
+                so.inter_op_num_threads = 1
+                sess = ort.InferenceSession(rec_path, sess_options=so, providers=['CPUExecutionProvider'])
+                in_name = sess.get_inputs()[0].name
+                _PPOCR_STATE.update({'loaded': True, 'sess': sess, 'in_name': in_name, 'charset': charset, 'np': np})
+                return sess, in_name, charset, np
+        except Exception as exc:
+            print(f"[PP-OCRv5 Thai] Optional ONNX engine unavailable ({exc}); using 2-engine Tesseract ensemble.")
+        _PPOCR_STATE['loaded'] = True
+        return None, None, None, None
+
+
+def _ppocr_rec_thai_crop(pil_gray_crop):
+    """Runs dynamic-width PP-OCRv5 Thai CNN recognition on a single-line PIL grayscale crop."""
+    sess, in_name, charset, np = _get_ppocr_thai_engine()
+    if sess is None or pil_gray_crop is None:
+        return '', 0.0
+    try:
+        arr = np.asarray(pil_gray_crop.point(_LUT_NATURAL_LIST), dtype=np.uint8)
+        mask = (arr < 185)
+        ys = np.where(mask.any(axis=1))[0]
+        xs = np.where(mask.any(axis=0))[0]
+        if len(ys) < 4 or len(xs) < 4:
+            return '', 0.0
+        y0 = max(0, int(ys[0]) - 5)
+        y1 = min(arr.shape[0], int(ys[-1]) + 6)
+        x0 = max(0, int(xs[0]) - 8)
+        x1 = min(arr.shape[1], int(xs[-1]) + 9)
+        sub = arr[y0:y1, x0:x1]
+        sub_p = np.pad(sub, ((4, 4), (8, 8)), mode='constant', constant_values=255)
+        h, w = sub_p.shape[:2]
+        target_h = 48
+        target_w = max(32, int(round(w * (target_h / float(h)))))
+        resized = np.asarray(
+            Image.fromarray(sub_p, mode='L').resize((target_w, target_h), Image.Resampling.BICUBIC),
+            dtype=np.float32
+        )
+        rgb = np.stack([resized, resized, resized], axis=0)  # (3, 48, W)
+        inp = ((rgb / 255.0) - 0.5) / 0.5
+        inp = inp[None, :, :, :]
+        preds = sess.run(None, {in_name: inp})[0][0]
+        idxs = preds.argmax(axis=1)
+        probs = preds.max(axis=1)
+        out_chars = []
+        confs = []
+        prev = 0
+        for idx, pr in zip(idxs, probs):
+            idx = int(idx)
+            if idx != 0 and idx != prev and idx < len(charset):
+                out_chars.append(charset[idx])
+                confs.append(float(pr))
+            prev = idx
+        score = float(np.mean(confs)) if confs else 0.0
+        return ''.join(out_chars).strip(), score
+    except Exception:
+        return '', 0.0
+
+
+def _group_ocr_data_into_lines(data):
+    """Groups pytesseract Thai image_to_data output into logical lines with exact column bounding boxes (filtering low-conf watermark specks)."""
+    raw_lines = {}
+    n = len(data.get('text', []))
+    for i in range(n):
+        t = (data['text'][i] or '').strip()
+        if not t:
+            continue
+        # Skip low-confidence watermark noise and Thai-digit speckle tokens when building crop bboxes
+        try:
+            conf_i = float(data.get('conf', [100])[i])
+        except Exception:
+            conf_i = 50.0
+        if conf_i < 25 and not re.search(r'[ก-ฮ]', t):
+            continue
+        if re.fullmatch(r'[๐-๙\s\.,;:\-=!\|\"\'«»`~]+', t):
+            continue
+        k = (data['block_num'][i], data['par_num'][i], data['line_num'][i])
+        raw_lines.setdefault(k, []).append({
+            'text': t,
+            'left': int(data['left'][i]),
+            'top': int(data['top'][i]),
+            'right': int(data['left'][i]) + int(data['width'][i]),
+            'bottom': int(data['top'][i]) + int(data['height'][i]),
+        })
+    ordered = []
+    for ws in raw_lines.values():
+        ws.sort(key=lambda w: w['left'])
+        ym = sum((w['top'] + w['bottom']) / 2.0 for w in ws) / len(ws)
+        ordered.append([ym, ws])
+    ordered.sort(key=lambda x: x[0])
+
+    merged = []
+    for ym, ws in ordered:
+        if merged and abs(ym - merged[-1][0]) <= 16:
+            merged[-1][1].extend(ws)
+            merged[-1][1].sort(key=lambda w: w['left'])
+        else:
+            merged.append([ym, ws])
+
+    out = []
+    for ym, ws in merged:
+        cols = []
+        cur_col = [ws[0]]
+        parts = [ws[0]['text']]
+        for prev, cur in zip(ws, ws[1:]):
+            gap = cur['left'] - prev['right']
+            if gap > 100:
+                cols.append(cur_col)
+                cur_col = [cur]
+                parts.append('   ')
+                parts.append(cur['text'])
+            elif gap > 18:
+                cur_col.append(cur)
+                parts.append(' ')
+                parts.append(cur['text'])
+            else:
+                cur_col.append(cur)
+                parts.append(cur['text'])
+        cols.append(cur_col)
+        col_objs = []
+        for cws in cols:
+            c_txt = [cws[0]['text']]
+            for p, c in zip(cws, cws[1:]):
+                if c['left'] - p['right'] > 18:
+                    c_txt.append(' ')
+                c_txt.append(c['text'])
+            col_objs.append({
+                'text': ''.join(c_txt),
+                'bbox': (
+                    min(w['left'] for w in cws),
+                    min(w['top'] for w in cws),
+                    max(w['right'] for w in cws),
+                    max(w['bottom'] for w in cws),
+                )
+            })
+        out.append({'y': ym, 'text': ''.join(parts), 'cols': col_objs})
+    return out
+
+
+def _ocr_pil_image_with_boxes(img_clean):
+    """Runs battle-tested Pass 1 image_to_string (pristine Thai spacing) + image_to_data strictly for bbox localization."""
+    txt = _ocr_pil_image_tha(img_clean, use_best=False)
+    raw_lines = txt.splitlines()
+    if _TESS_OUTPUT is None:
+        return raw_lines, []
+    try:
+        data = pytesseract.image_to_data(
+            img_clean,
+            lang='tha',
+            config=f'--tessdata-dir {TESSDATA_DIR} --psm 6',
+            output_type=_TESS_OUTPUT.DICT
+        )
+        lines_meta = _group_ocr_data_into_lines(data)
+        return raw_lines, lines_meta
+    except Exception:
+        return raw_lines, []
+
+
+def _reocr_bbox_dual(img_raw, bbox):
+    """
+    Runs BOTH Voter 2 (tha_best --psm 7 at optimal 215 DPI + 24px white padding)
+    AND Voter 3 (7.5MB PP-OCRv5 Thai ONNX CNN at dynamic native aspect ratio) on an exact text bbox.
+    Returns (v2_best_text, v3_ppocr_text, v3_conf).
+    """
+    if img_raw is None or not bbox:
+        return '', '', 0.0
+    x0, y0, x1, y1 = bbox
+    x0 = max(0, int(x0) - 18)
+    y0 = max(0, int(y0) - 26)
+    x1 = min(img_raw.width, int(x1) + 18)
+    y1 = min(img_raw.height, int(y1) + 22)
+    if x1 <= x0 + 6 or y1 <= y0 + 6:
+        return '', '', 0.0
+    crop_raw = img_raw.crop((x0, y0, x1, y1))
+
+    # Voter 2: tha_best --psm 7 at ~215 DPI + 24px white border (eliminates clipped Thai stacked vowels/tones!)
+    v2_txt = ''
+    try:
+        lang_b = 'tha_best' if os.path.exists(os.path.join(BASE_DIR, 'tessdata', 'tha_best.traineddata')) else 'tha'
+        nw = max(20, int(crop_raw.width * 0.72))
+        nh = max(20, int(crop_raw.height * 0.72))
+        c2 = crop_raw.resize((nw, nh), Image.Resampling.LANCZOS).point(_LUT_LINE_CLEAN)
+        padded = Image.new("L", (c2.width + 48, c2.height + 48), 255)
+        padded.paste(c2, (24, 24))
+        v2_txt = pytesseract.image_to_string(
+            padded,
+            lang=lang_b,
+            config=f'--tessdata-dir {TESSDATA_DIR} --psm 7'
+        ).strip()
+    except Exception:
+        pass
+
+    # Voter 3: PP-OCRv5 Thai ONNX CNN (dynamic native aspect ratio, natural grayscale)
+    v3_txt, v3_conf = _ppocr_rec_thai_crop(crop_raw)
+    return v2_txt, v3_txt, v3_conf
+
+
+_THAI_COMBINING_ABOVE_BELOW = set('\u0e31\u0e34\u0e35\u0e36\u0e37\u0e38\u0e39\u0e3a\u0e47\u0e48\u0e49\u0e4a\u0e4b\u0e4c\u0e4d\u0e4e')
+_THAI_TONE_MARKS = set('\u0e48\u0e49\u0e4a\u0e4b')  # ่ ้ ๊ ๋
+_THAI_CONFUSABLE_GROUPS = [
+    set('ชซ'),
+    set('ขย'),
+    set('ฐธรส'),
+    set('ดตค'),
+    set('บป'),
+    set('ภถ'),
+    set('พผฟ'),
+    set('นม'),
+]
+
+
+def _split_thai_clusters(word):
+    """Splits a Thai word into [(base_char, vowel_marks_str, tone_or_karan_str), ...]."""
+    clusters = []
+    for ch in word:
+        if ch in _THAI_COMBINING_ABOVE_BELOW:
+            if not clusters:
+                continue
+            b, vm, tm = clusters[-1]
+            if ch in _THAI_TONE_MARKS or ch == '\u0e4c':
+                if ch not in tm:
+                    tm += ch
+            else:
+                if ch not in vm:
+                    vm += ch
+            clusters[-1] = (b, vm, tm)
+        else:
+            clusters.append((ch, '', ''))
+    return clusters
+
+
+def _are_confusable_base(c1, c2):
+    if c1 == c2:
+        return True
+    return any((c1 in g and c2 in g) for g in _THAI_CONFUSABLE_GROUPS)
+
+
+def _merge_thai_token_voters(v1_raw, v2_raw, v3_raw, v3_conf=0.0, is_first_name=False):
+    """
+    Character-cluster 3-engine Thai neural consensus merger:
+    Combines Voter 1 (tha 300 DPI), Voter 2 (tha_best psm7 215 DPI white-padded),
+    and Voter 3 (PP-OCRv5 Thai ONNX CNN) without EVER letting a truncated voter drop characters.
+    """
+    v1 = _sanitize_thai_person_token(clean_thai_text(v1_raw or ''))
+    v2 = _sanitize_thai_person_token(clean_thai_text(v2_raw or ''))
+    v3 = _sanitize_thai_person_token(clean_thai_text(v3_raw or ''))
+    if not v1 and not v2 and not v3:
+        return ''
+    if not v1:
+        v1 = v2 or v3
+
+    c1 = _split_thai_clusters(v1)
+    c2 = _split_thai_clusters(v2) if v2 else []
+    c3 = _split_thai_clusters(v3) if (v3 and v3_conf >= 0.70) else []
+
+    def _aligned(ca, cb, max_diff=2):
+        if not ca or len(ca) != len(cb):
+            return False
+        diffs = 0
+        for (ba, _, _), (bb, _, _) in zip(ca, cb):
+            if ba != bb:
+                if not _are_confusable_base(ba, bb):
+                    return False
+                diffs += 1
+        return diffs <= max_diff
+
+    # Strict conservative 3-engine Thai consensus:
+    # NEVER break valid Pass 1 characters; ONLY apply high-precision proven corrections!
+    use_c2 = _aligned(c1, c2, max_diff=2)
+    use_c3 = _aligned(c1, c3, max_diff=2)
+
+    # Only allow length change when v2 and v3 BOTH agree identically and differ from v1 by <= 1 char (e.g. แสนฤถาชา -> แสนฤาชา)
+    if not use_c2 and c2 and c3 and len(c2) == len(c3) and _aligned(c2, c3, max_diff=0) and v3_conf >= 0.90 and abs(len(c2) - len(c1)) == 1 and len(c2) >= 4:
+        c1 = c2
+        use_c2 = True
+        use_c3 = True
+
+    merged_chars = []
+    for i, (b1, vm1, tm1) in enumerate(c1):
+        b2, vm2, tm2 = c2[i] if use_c2 else (b1, '', '')
+        b3, vm3, tm3 = c3[i] if use_c3 else (b1, '', '')
+
+        # 1. Base consonant consensus (STRICT: never turn ช -> ซ, never turn ำ -> า!)
+        base = b1
+        if base == 'ซ' and ((use_c2 and b2 == 'ช') or (use_c3 and b3 == 'ช')):
+            # Tesseract frequently misreads ช -> ซ; either tha_best or PP-OCRv5 seeing ช wins!
+            base = 'ช'
+        elif base == 'ช':
+            # NEVER allow any voter to corrupt valid ช into ซ
+            base = 'ช'
+        elif use_c2 and use_c3 and b2 == b3 and b2 != b1 and _are_confusable_base(b1, b2) and not (b1 == 'ำ' or (b1 == 'ช' and b2 == 'ซ')):
+            # Both tha_best AND PP-OCRv5 agree on a confusable consonant fix (e.g. นิตขา -> นิตยา, สมพงค์ -> สมพงศ์)
+            base = b2
+        elif use_c3 and v3_conf >= 0.92 and b3 == 'ฐ' and b1 in ('ส', 'ธ', 'ร'):
+            # Rare Thai ฐ that Tesseract almost always misreads as ส/ธ/ร (e.g. สมเสสียร -> สมเสฐียร)
+            base = 'ฐ'
+
+        # 2. Vowel mark consensus (STRICT: ู -> ุ preferred, never break ำ into า!)
+        vm = vm1
+        if vm1 == 'ู' and ((use_c3 and vm3 == 'ุ') or (use_c2 and vm2 == 'ุ')):
+            # Tesseract frequently misreads ุ as ู (สูนิษา/สูภาวดี/สูรีพร/บูหงา/ศรูตา/นูชนิล/ครูฑ)
+            vm = 'ุ'
+        elif use_c2 and use_c3 and vm2 == vm3 and vm2 != vm1:
+            if not (vm1 == 'ุ' and vm2 == 'ู'):
+                vm = vm2
+        elif use_c2 and vm2 and not vm1 and vm2 in ('ิ', 'ี', 'ึ', 'ื', 'ุ', 'ั'):
+            # Recover dropped vowel (e.g. ื in ปลื้ม / เอื้อ)
+            if not (use_c3 and not vm3 and v3_conf >= 0.94):
+                vm = vm2
+
+        # 3. Tone mark & Karan consensus (่ ้ ๊ ๋ ์) — conservative to prevent spurious tones
+        tm = tm1
+        if not tm1:
+            if use_c2 and use_c3 and tm2 == tm3 and tm2:
+                # Both tha_best AND PP-OCRv5 agree a tone/Karan was dropped by Pass 1!
+                tm = tm2
+            elif use_c2 and tm2 in ('่', '้', '์') and not (tm2 == '้' and vm == 'ิ'):
+                # tha_best saw a dropped tone mark (e.g. ปลื้มอุดม, เอื้ออาภา, หมูเขื่อน, ทองเฟื่อง, ชุนเอี่ยม)
+                # Accept if PP-OCRv5 didn't align OR also saw a tone mark
+                if (not use_c3) or bool(tm3):
+                    tm = tm2
+            elif use_c3 and tm3 in ('่', '้') and v3_conf >= 0.88 and len(c1) <= 5 and not (use_c2 and not tm2 and len(c1) >= 4):
+                # High-confidence PP-OCRv5 tone recovery on short names (e.g. สง่า, ปุ่น, ปิ่นยงค์)
+                tm = tm3
+        else:
+            # Preserve existing tone mark unless BOTH v2 and v3 agree on a different tone mark (never drop valid ๊/๋!)
+            if use_c2 and use_c3 and tm2 == tm3 and tm2 and tm1 not in ('๊', '๋'):
+                tm = tm2
+
+        merged_chars.append(base + vm + tm)
+
+    out = ''.join(merged_chars)
+    out = _sanitize_thai_person_token(out)
+
+    # Guard: Thai given names practically NEVER start with 'สู่'/'สุ่' or 'สู' + common Su- name roots
+    if is_first_name:
+        if out.startswith(('สู่', 'สุ่')) and len(out) >= 4:
+            out = 'สุ' + out[3:]
+        elif out.startswith('สู') and len(out) >= 4 and re.match(r'^สู(?:นิ|ปรา|ภา|รี|ริ|ว|รร|พ|ช|ก|ด|ท|น|ม|ร|ล|วิ|ส|ข|จ|ต|ธ|บ|ผ|ฝ)', out):
+            out = 'สุ' + out[2:]
+
+    return out
+
+
+def _clean_reocr_name_str(raw_s):
+    """Cleans a single-line re-OCR'd name string, stripping any stray title/label/gender."""
+    s = clean_thai_text(raw_s or '')
+    s = re.sub(r'^[ชซข]+[ิีึืุู]*[่้๊๋]?[อือ้]*ตัว\s*[-–—]?\s*[ชซข]+[ิีึืุู]*[่้๊๋]?[อือซอ้]*สกุล[\s:\.]*', '', s)
+    s = re.sub(r'^[ชซข]*(?:ชื่อ|ชือ|ชีอ|ชีือ|ซื่อ|ซื้อ|ชื้อ|ขีือ|ชื่อ-สกุล|ชื่อสกุล)[\s:\.]*', '', s)
+    s = re.sub(r'\s+(?:เพศ|พศ|หญิง|ชาย|ไทย)\b.*$', '', s)
+    s = re.sub(r'[^ก-๙\.\s]', ' ', s)
+    s = re.sub(r'\s+', ' ', s).strip()
+    s = re.sub(r'^(จ\.อ|จ\.ท|จ\.ต|ส\.อ|ส\.ท|ส\.ต|ร\.อ|ร\.ท|ร\.ต|พ\.อ|พ\.ท|พ\.ต|ด\.ต)\s+(?=[ก-ฮ])', r'\1. ', s)
+    for t in KNOWN_TITLES:
+        if s.startswith(t):
+            s = s[len(t):].strip()
+            break
+    s = re.sub(r'^(?:น\.?ส\.?|นาย|นางสาว|นาง|ด\.?ช\.?|ด\.?ญ\.?)\s*', '', s).strip()
+    return s
+
+
+def _clean_reocr_parent_str(raw_s):
+    s = clean_thai_text(raw_s or '')
+    s = re.sub(r'^(?:มารดา|มารคา|บิดา|บัดา|บดา|บิตา|ปิดา|ปดา)[\s\.]*(?:[ชซข]+[ิีึืุู]*[่้๊๋]?[อือ]+)?[\s:\.]*', '', s)
+    s = re.sub(r'^[ชซข]+[ิีึืุู]*[่้๊๋]?[อือ้]*\s*(?:บิดา|บัดา|มารดา)[\s:\.]*', '', s)
+    s = re.sub(r'\d[\d\s\-=!lI]{3,}.*$', '', s)
+    s = re.sub(r'\s+(?:สัญชาติ|ไทย|จีน|ลาว|พม่า|กัมพูชา|เวียดนาม)\b.*$', '', s)
+    s = re.sub(r'[^ก-๙\.\s]', ' ', s).strip()
+    s = re.sub(r'\s+', ' ', s)
+    if ' ' in s:
+        s = s.split()[0]
+    return _sanitize_thai_person_token(s)
+
+
+def _find_matching_col_bbox(lines_meta, target_text, min_y=0, max_y=99999, max_x0=99999, exclude_bboxes=None):
+    """Finds the exact column bounding box in `lines_meta` whose text best matches `target_text` (eliminates watermark/line shift swaps!)."""
+    if not target_text or not lines_meta:
+        return None
+    excl = exclude_bboxes or set()
+    t_clean = re.sub(r'[^ก-ฮ]', '', target_text)
+    if not t_clean:
+        return None
+    best_bbox = None
+    best_score = 0.0
+    for ln in lines_meta:
+        if not (min_y <= ln['y'] <= max_y):
+            continue
+        for col in ln['cols']:
+            if col['bbox'] in excl or col['bbox'][0] > max_x0:
+                continue
+            ct = col['text'].strip()
+            if extract_cid_from_str(ct):
+                continue
+            c_clean = re.sub(r'[^ก-ฮ]', '', ct)
+            if not c_clean:
+                continue
+            if t_clean in c_clean:
+                score = 0.95 + (len(t_clean) / max(len(c_clean), 1)) * 0.05
+            else:
+                score = difflib.SequenceMatcher(None, t_clean, c_clean).ratio()
+            if score > best_score:
+                best_score = score
+                best_bbox = col['bbox']
+    return best_bbox if best_score >= 0.55 else None
+
+
+def _refine_civil_record_with_ensemble(img_raw, lines_meta, rec):
+    """
+    Uses exact content-matched column bounding boxes from Pass 1 (`lines_meta`) to run 3-Engine Neural Consensus
+    (tha + tha_best psm7 + PP-OCRv5 Thai ONNX) on Name, Mother, Father, and any special/deceased Remark line.
+    Works automatically on Uncertified ท.ร.14/1, Certified ท.ร.14/1, AND ท.ร.12 with ZERO row-swap risk!
+    """
+    if img_raw is None or not lines_meta or not rec:
+        return rec
+
+    used_boxes = set()
+    # Locate Name bbox by matching actual fname + lname (top half of page)
+    name_target = f"{rec.get('fname', '')}{rec.get('lname', '')}"
+    name_bbox = _find_matching_col_bbox(lines_meta, name_target, min_y=0, max_y=1200, max_x0=900)
+    if name_bbox:
+        used_boxes.add(name_bbox)
+
+    # Locate Mother & Father bboxes strictly by content match (left half of page) so Mother NEVER overwrites Father!
+    mother_bbox = None
+    if rec.get('mother_name') and rec.get('mother_name') != '-':
+        mother_bbox = _find_matching_col_bbox(lines_meta, rec['mother_name'], min_y=400, max_y=1650, max_x0=950, exclude_bboxes=used_boxes)
+        if mother_bbox:
+            used_boxes.add(mother_bbox)
+
+    father_bbox = None
+    if rec.get('father_name') and rec.get('father_name') != '-':
+        father_bbox = _find_matching_col_bbox(lines_meta, rec['father_name'], min_y=400, max_y=1650, max_x0=950, exclude_bboxes=used_boxes)
+        if father_bbox:
+            used_boxes.add(father_bbox)
+
+    # Locate special/deceased remark line bbox (bottom half of page)
+    remark_bbox = None
+    for ln in lines_meta:
+        t = ln['text']
+        if any(k in t for k in _REMARK_LINE_KEYS):
+            if any(dk in t for dk in _DECEASED_LINE_KEYS) or any(sk in t for sk in ('ทะเบียนบ้านกลาง', 'ย้ายออก', 'สาบสูญ', 'เพิกถอน')):
+                remark_bbox = (
+                    min(c['bbox'][0] for c in ln['cols']),
+                    min(c['bbox'][1] for c in ln['cols']),
+                    max(c['bbox'][2] for c in ln['cols']),
+                    max(c['bbox'][3] for c in ln['cols']),
+                )
+                break
+
+    # 1. Refine Full Name (fname + lname) via 3-Engine Neural Consensus
+    if name_bbox and rec.get('fname'):
+        v2_n, v3_n, v3_nc = _reocr_bbox_dual(img_raw, name_bbox)
+        p2 = _clean_reocr_name_str(v2_n).split()
+        p3 = _clean_reocr_name_str(v3_n).split()
+        f2 = p2[0] if len(p2) >= 1 else ''
+        l2 = ' '.join(p2[1:]) if len(p2) >= 2 else ''
+        f3 = p3[0] if len(p3) >= 1 else ''
+        l3 = ' '.join(p3[1:]) if len(p3) >= 2 else ''
+
+        new_fname = _merge_thai_token_voters(rec.get('fname', ''), f2, f3, v3_nc, is_first_name=True)
+        new_lname = _merge_thai_token_voters(rec.get('lname', ''), l2, l3, v3_nc, is_first_name=False) if rec.get('lname') else ''
+        if new_fname:
+            rec['fname'] = new_fname
+        if new_lname:
+            rec['lname'] = new_lname
+        matched_t = rec.get('title', '')
+        if matched_t:
+            is_space_title = (
+                ('.' in matched_t or matched_t.endswith('หญิง') or matched_t.startswith(('นายหมวด', 'นายกอง', 'นายหมู่', 'จ่าสิบ', 'สิบ', 'ร้อย', 'พัน')))
+                and not matched_t.startswith(('น.ส.', 'ด.ช.', 'ด.ญ.', 'ม.ร.ว.', 'ม.ล.', 'เด็กหญิง'))
+            )
+            sep = ' ' if is_space_title else ''
+            rec['full_name'] = f"{matched_t}{sep}{rec['fname']} {rec['lname']}".strip()
+        else:
+            rec['full_name'] = f"{rec['fname']} {rec['lname']}".strip()
+
+    # 2. Refine Mother Name via 3-Engine Neural Consensus
+    if mother_bbox and rec.get('mother_name') and rec.get('mother_name') != '-':
+        v2_m, v3_m, v3_mc = _reocr_bbox_dual(img_raw, mother_bbox)
+        new_m = _merge_thai_token_voters(rec['mother_name'], _clean_reocr_parent_str(v2_m), _clean_reocr_parent_str(v3_m), v3_mc, is_first_name=True)
+        if new_m:
+            rec['mother_name'] = new_m
+
+    # 3. Refine Father Name via 3-Engine Neural Consensus
+    if father_bbox and rec.get('father_name') and rec.get('father_name') != '-':
+        v2_f, v3_f, v3_fc = _reocr_bbox_dual(img_raw, father_bbox)
+        new_f = _merge_thai_token_voters(rec['father_name'], _clean_reocr_parent_str(v2_f), _clean_reocr_parent_str(v3_f), v3_fc, is_first_name=True)
+        if new_f:
+            rec['father_name'] = new_f
+
+    # 4. Refine Special / Deceased Remark line (e.g. exact death date!)
+    if remark_bbox:
+        v2_r, v3_r, v3_rc = _reocr_bbox_dual(img_raw, remark_bbox)
+        best_r = _normalize_person_remark(v3_r) if v3_rc >= 0.80 else ''
+        if not best_r or ('เมื่อ' not in best_r and 'เมื่อ' in _normalize_person_remark(v2_r)):
+            best_r = _normalize_person_remark(v2_r) or best_r
+        if best_r and (not rec.get('person_status') or ('เมื่อ' in best_r and 'เมื่อ' not in rec.get('person_status', ''))):
+            rec['person_status'] = best_r
+
+    return rec
 
 
 def _ocr_pil_image_tha(img_clean, use_best=False):
@@ -2005,15 +2652,17 @@ def _recover_civil_page(page, page_num, rec, primary_profile='STANDARD'):
 
 
 def extract_page_data(page, page_num):
-    mode, payload, profile = _prepare_civil_page_for_ocr(page, dpi=300, lut=None, return_profile=True)
+    mode, payload, profile, img_raw = _prepare_civil_page_for_ocr(page, dpi=300, lut=None, return_profile=True, return_raw=True)
     if mode == 'blank':
         return None
     if mode == 'text':
         raw_lines = payload.splitlines()
         return parse_civil_lines(raw_lines, page_num=page_num)
 
-    txt = _ocr_pil_image_tha(payload)
-    rec = parse_civil_lines(txt.splitlines(), page_num=page_num)
+    raw_lines, lines_meta = _ocr_pil_image_with_boxes(payload)
+    rec = parse_civil_lines(raw_lines, page_num=page_num)
+    if rec and lines_meta:
+        rec = _refine_civil_record_with_ensemble(img_raw, lines_meta, rec)
 
     if _needs_recovery(rec):
         rec = _recover_civil_page(page, page_num, rec, primary_profile=profile)
@@ -2280,9 +2929,11 @@ def extract_pdf_data(pdf_path, progress_callback=None, doc_type='uncertified', a
     batch_size = max(2, workers * 2)
 
     def _worker(task_item):
-        p_idx, p_num, pil_img = task_item
-        txt = _ocr_pil_image_tha(pil_img)
-        parsed = parse_civil_lines(txt.splitlines(), page_num=p_num)
+        p_idx, p_num, pil_img, pil_raw = task_item
+        raw_lines, lines_meta = _ocr_pil_image_with_boxes(pil_img)
+        parsed = parse_civil_lines(raw_lines, page_num=p_num)
+        if parsed and lines_meta:
+            parsed = _refine_civil_record_with_ensemble(pil_raw, lines_meta, parsed)
         return p_idx, parsed
 
     pool = ThreadPoolExecutor(max_workers=workers) if workers > 1 else None
@@ -2295,7 +2946,7 @@ def extract_pdf_data(pdf_path, progress_callback=None, doc_type='uncertified', a
 
             for idx in range(batch_start, batch_end):
                 page = doc[idx]
-                mode, payload, profile = _prepare_civil_page_for_ocr(page, dpi=300, lut=None, return_profile=True)
+                mode, payload, profile, img_raw = _prepare_civil_page_for_ocr(page, dpi=300, lut=None, return_profile=True, return_raw=True)
                 batch_profiles[idx] = profile
                 if mode == 'blank':
                     page_results[idx] = None
@@ -2309,7 +2960,7 @@ def extract_pdf_data(pdf_path, progress_callback=None, doc_type='uncertified', a
                         progress_callback(done_count, page_count)
                 else:
                     batch_is_image.add(idx)
-                    ocr_batch.append((idx, idx + 1, payload))
+                    ocr_batch.append((idx, idx + 1, payload, img_raw))
 
             if ocr_batch:
                 if pool is None:

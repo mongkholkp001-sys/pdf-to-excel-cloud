@@ -755,12 +755,19 @@
                     <th class="text-center">สถานภาพ</th>
                     <th>ที่อยู่ตามทะเบียนบ้าน</th>
                     <th>สำนักทะเบียน</th>
+                    <th>บันทึกเพิ่มเติม</th>
                 </tr>
             `;
 
             previewTableBody.innerHTML = '';
             (data.records || []).forEach((r, idx) => {
                 const tr = document.createElement('tr');
+                const remark = (r.person_status || '').trim();
+                const isDeceased = remark.includes('ตาย') || remark.includes('จำหน่าย');
+                if (isDeceased) tr.className = 'table-warning';
+                const remarkHtml = remark
+                    ? `<span class="badge ${isDeceased ? 'bg-danger text-white' : 'bg-warning-subtle text-dark'} text-wrap text-start">${remark}</span>`
+                    : '';
                 tr.innerHTML = `
                     <td class="text-center fw-bold">${r.no || (idx + 1)}</td>
                     <td><code>${r.cid || '-'}</code></td>
@@ -772,6 +779,7 @@
                     <td class="text-center"><span class="badge bg-secondary-subtle text-secondary">${r.status || '-'}</span></td>
                     <td class="small">${r.address || '-'}</td>
                     <td class="small text-muted">${r.reg_office || '-'}</td>
+                    <td class="small">${remarkHtml}</td>
                 `;
                 previewTableBody.appendChild(tr);
             });

@@ -157,6 +157,7 @@ def read_excel_records(excel_path, doc_type='auto'):
     c_reg = _find_col(headers, ['สำนักทะเบียน'], exclude=('ที่ออก',))
     c_move = _find_col(headers, ['วันที่แจ้ง/ย้ายเข้า', 'ย้ายเข้า'])
     c_print = _find_col(headers, ['วันที่พิมพ์', 'พิมพ์เมื่อ'])
+    c_remark = _find_col(headers, ['บันทึกเพิ่มเติม', 'หมายเหตุ'])
 
     # Land-specific columns
     c_search = _find_col(headers, ['ผลการสืบทรัพย์'])
@@ -212,6 +213,7 @@ def read_excel_records(excel_path, doc_type='auto'):
             'reg_office': _cell(row, c_reg),
             'move_date': _cell(row, c_move),
             'print_date': _cell(row, c_print),
+            'person_status': _cell(row, c_remark),
             # Land fields
             'search_result': _cell(row, c_search),
             'asset_type': _cell(row, c_asset),
@@ -578,6 +580,15 @@ def verify_excel_against_pdf(pdf_paths, excel_path, doc_type='auto', orig_names_
             pdf_reg = matched_pdf.get('reg_office', '') if matched_pdf else ''
             if not reg or reg == '-' or reg == 'สำนักทะเบียน':
                 _add_issue('error', seq, erow, pdf_pg_lbl, cid, name, 'สำนักทะเบียน', reg, pdf_reg, 'สำนักทะเบียนว่างหรือขึ้นแค่คำว่า "สำนักทะเบียน"')
+
+            # 8b. Check บันทึกเพิ่มเติม (especially deceased / จำหน่ายชื่อ)
+            pdf_rem = (matched_pdf.get('person_status', '') if matched_pdf else '').strip()
+            ex_rem = (er.get('person_status', '') or '').strip()
+            if pdf_rem and ('ตาย' in pdf_rem or 'จำหน่าย' in pdf_rem or 'ทะเบียนบ้านกลาง' in pdf_rem):
+                if not ex_rem:
+                    _add_issue('error', seq, erow, pdf_pg_lbl, cid, name, 'บันทึกเพิ่มเติม', '(ว่าง)', pdf_rem, 'เอกสารระบุบันทึกเพิ่มเติม (จำหน่ายชื่อ/ตาย/ทะเบียนบ้านกลาง) แต่ใน Excel ว่าง!')
+                elif ('ตาย' in pdf_rem and 'ตาย' not in ex_rem) or (ex_rem != pdf_rem):
+                    _add_issue('warning', seq, erow, pdf_pg_lbl, cid, name, 'บันทึกเพิ่มเติม', ex_rem, pdf_rem, 'ข้อความบันทึกเพิ่มเติมใน Excel ไม่ตรงกับ PDF ต้นฉบับ')
 
         # 9. Report PDF pages missing from Excel!
         for p_i, pr in enumerate(pdf_records):
