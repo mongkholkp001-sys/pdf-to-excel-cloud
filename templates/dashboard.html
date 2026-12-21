@@ -583,6 +583,15 @@
                 loadingDiv.classList.add('d-none');
                 dropZone.classList.remove('d-none');
                 startConvertDiv.classList.remove('d-none');
+                if (initData.auth_required) {
+                    Swal.fire({
+                        icon: 'warning',
+                        title: 'กรุณาเข้าสู่ระบบใหม่',
+                        text: initData.error || 'เซสชันการเข้าสู่ระบบหมดอายุ กรุณาเข้าสู่ระบบใหม่อีกครั้ง',
+                        confirmButtonText: 'ไปหน้าเข้าสู่ระบบ'
+                    }).then(() => { window.location.href = "{{ url_for('login') }}"; });
+                    return;
+                }
                 Swal.fire({
                     icon: 'error',
                     title: 'แปลงไฟล์ไม่สำเร็จ',

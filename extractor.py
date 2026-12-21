@@ -77,10 +77,10 @@ PROVINCE_OCR_MAP = {
 }
 
 # Contrast-Darkening & Watermark-Removal Lookup Tables (LUT)
-# 1. Watermark-removal LUT (cutoff=175): for crisp scans with dark diagonal watermarks (gray 185..235)
-_LUT_WATERMARK = [0 if p <= 115 else (int((p - 115) * 255 / 60) if p <= 175 else 255) for p in range(256)]
-# 2. Strict watermark-removal LUT (cutoff=158): fallback when diagonal watermark is extra dark
-_LUT_WATERMARK_STRICT = [0 if p <= 100 else (int((p - 100) * 255 / 58) if p <= 158 else 255) for p in range(256)]
+# 1. Watermark-removal LUT (cutoff=135): erases dark diagonal watermarks (gray 135..235) completely to pure white while keeping jet-black ink (0..127) razor-sharp!
+_LUT_WATERMARK = [0 if p <= 80 else (int((p - 80) * 255 / 55) if p <= 135 else 255) for p in range(256)]
+# 2. Strict watermark-removal LUT (cutoff=125): fallback when diagonal watermark is extra dark
+_LUT_WATERMARK_STRICT = [0 if p <= 75 else (int((p - 75) * 255 / 50) if p <= 125 else 255) for p in range(256)]
 # 3. Standard clean-scan LUT (cutoff=200): for normal scans with crisp ink and light/no watermark
 _LUT_STANDARD = [0 if p <= 130 else (int((p - 130) * 255 / 70) if p <= 200 else 255) for p in range(256)]
 # 4. Faint-toner LUT (cutoff=232): darkens faint gray toner (172..232) into crisp dark text
@@ -489,6 +489,8 @@ def _sanitize_thai_person_token(tok):
     s = s.replace('ชซ', 'ช').replace('ซช', 'ช')
     s = s.replace('เกรยง', 'เกรียง')
     s = s.replace('สมพงศค์', 'สมพงศ์')
+    s = s.replace('ฤถา', 'ฤา')
+    s = s.replace('สมบนึก', 'สมนึก')
     if s == 'ซรินทร์':
         s = 'ชรินทร์'
     elif s == 'เสงียม':
@@ -1105,7 +1107,8 @@ def _parse_tr12_lines(lines, page_num=1):
             name_part = re.sub(r'\s+\.\s*$', '', name_part)
             name_part = re.sub(r'\s+', ' ', name_part).strip()
 
-            # Normalize dot-dropped rank prefixes (e.g. 'จ.อ จักรี' -> 'จ.อ. จักรี')
+            # Normalize OCR-garbled rank prefixes (e.g. 'จ.อ จักรี' -> 'จ.อ. จักรี', 'จำที ร.ต.' -> 'ว่าที่ ร.ต.')
+            name_part = re.sub(r'^(?:จำที|จําที|จ่าที|ว่าที|วำที่|วาที่)\s*(ร\.ต\.?|ร\.ท\.?|ร\.อ\.?)', lambda m: 'ว่าที่ ' + (m.group(1) if m.group(1).endswith('.') else m.group(1) + '.'), name_part)
             name_part = re.sub(r'^(จ\.อ|จ\.ท|จ\.ต|ส\.อ|ส\.ท|ส\.ต|ร\.อ|ร\.ท|ร\.ต|พ\.อ|พ\.ท|พ\.ต|ด\.ต)\s+(?=[ก-ฮ])', r'\1. ', name_part)
             matched_t = ''
             for t in KNOWN_TITLES:
@@ -1464,12 +1467,15 @@ def parse_civil_lines(raw_lines, page_num=1):
             name_part = re.sub(rf'\s+{gender_female_re}(?:\s+.*|$)', '', name_part)
             name_part = re.sub(rf'\s+{gender_male_re}(?:\s+.*|$)', '', name_part)
             name_part = re.sub(r'\s+(?:สัญชาติ\s*)?ไทย\s*$', '', name_part)
+            # Strip isolated right-side watermark artifacts separated by 4+ spaces (e.g. 'สุวรรณน้อย       ลไ')
+            name_part = re.sub(r'\s{4,}.*$', '', name_part)
             name_part = re.sub(r'^[^ก-๙]+', '', name_part)
             name_part = re.sub(r'[\|\[\]!]+', ' ', name_part)
             name_part = re.sub(r'[^ก-๙\.\s]', '', name_part).strip()
             name_part = re.sub(r'\s+', ' ', name_part)
 
-            # Normalize dot-dropped rank prefixes (e.g. 'จ.อ จักรี' -> 'จ.อ. จักรี')
+            # Normalize OCR-garbled rank prefixes (e.g. 'จ.อ จักรี' -> 'จ.อ. จักรี', 'จำที ร.ต.' -> 'ว่าที่ ร.ต.')
+            name_part = re.sub(r'^(?:จำที|จําที|จ่าที|ว่าที|วำที่|วาที่)\s*(ร\.ต\.?|ร\.ท\.?|ร\.อ\.?)', lambda m: 'ว่าที่ ' + (m.group(1) if m.group(1).endswith('.') else m.group(1) + '.'), name_part)
             name_part = re.sub(r'^(จ\.อ|จ\.ท|จ\.ต|ส\.อ|ส\.ท|ส\.ต|ร\.อ|ร\.ท|ร\.ต|พ\.อ|พ\.ท|พ\.ต|ด\.ต)\s+(?=[ก-ฮ])', r'\1. ', name_part)
             matched_t = ''
             for t in KNOWN_TITLES:
@@ -1591,22 +1597,35 @@ def parse_civil_lines(raw_lines, page_num=1):
         m_age = re.search(r'\b(\d{1,3})\b', after_dob)
         raw_age = int(m_age.group(1)) if (m_age and 1 <= int(m_age.group(1)) <= 125) else None
 
-        # Mathematical cross-check between DOB and print date (fixes dropped/garbled age digits like 1, 2, 6, 80)
+        # Mathematical cross-check between DOB and reference date (print date for living; death date for deceased!)
+        ref_year, ref_month, ref_day = print_year, print_month, print_day
+        if is_deceased and rec.get('person_status'):
+            d_dt = _extract_fuzzy_thai_date(rec['person_status'])
+            m_dfull = re.match(rf'^(\d{{1,2}})\s*({MONTHS_REGEX})\s+(24\d{{2}}|25\d{{2}})$', d_dt)
+            if m_dfull:
+                ref_day = int(m_dfull.group(1))
+                ref_month = THAI_MONTH_NUM.get(m_dfull.group(2), 12)
+                ref_year = int(m_dfull.group(3))
+
         m_bfull = re.match(rf'^(\d{{1,2}})\s*({MONTHS_REGEX})\s+(24\d{{2}}|25\d{{2}})$', rec['dob'])
         m_by = re.search(r'\b(24\d{2}|25\d{2})\b', rec['dob'])
         if m_by:
             byear = int(m_by.group(1))
-            expected_age = print_year - byear
+            expected_age = ref_year - byear
             if m_bfull:
                 bday = int(m_bfull.group(1))
                 bmonth = THAI_MONTH_NUM.get(m_bfull.group(2), 1)
-                if (print_month, print_day) < (bmonth, bday):
+                if (ref_month, ref_day) < (bmonth, bday):
                     expected_age -= 1
             if raw_age is None:
                 if 0 <= expected_age <= 120:
                     rec['age'] = str(expected_age)
-            elif not is_deceased and 0 <= expected_age <= 120 and abs(raw_age - expected_age) > 2:
-                rec['age'] = str(expected_age)
+            elif 0 <= expected_age <= 120 and abs(raw_age - expected_age) > 2:
+                # For deceased with extracted death date OR living person, fix garbled OCR age (e.g. '2' -> '61')
+                if not is_deceased or (ref_year != print_year or ref_month != print_month or ref_day != print_day):
+                    rec['age'] = str(expected_age)
+                else:
+                    rec['age'] = str(raw_age)
             else:
                 rec['age'] = str(raw_age)
         elif raw_age is not None:
@@ -1812,7 +1831,9 @@ def _prepare_civil_page_for_ocr(page, dpi=300, lut=None, rotate180=False, return
 # Dramatically eliminates Thai name/surname/parent spelling errors (ช/ซ, สุ/สู, tone marks, ฐ/ธ)
 # ==============================================================================
 _LUT_LINE_CLEAN = [0 if p <= 125 else (int((p - 125) * 255 / 60) if p <= 185 else 255) for p in range(256)]
+_LUT_LINE_WM = [0 if p <= 80 else (int((p - 80) * 255 / 55) if p <= 135 else 255) for p in range(256)]
 _LUT_NATURAL_LIST = [p if p <= 165 else (int(165 + (p - 165) * 90 / 30) if p <= 195 else 255) for p in range(256)]
+_LUT_NATURAL_WM = [p if p <= 115 else (int(115 + (p - 115) * 140 / 30) if p <= 145 else 255) for p in range(256)]
 _PPOCR_LOCK = threading.Lock()
 _PPOCR_STATE = {'loaded': False, 'sess': None, 'in_name': None, 'charset': None, 'np': None}
 
@@ -1847,14 +1868,15 @@ def _get_ppocr_thai_engine():
         return None, None, None, None
 
 
-def _ppocr_rec_thai_crop(pil_gray_crop):
+def _ppocr_rec_thai_crop(pil_gray_crop, is_watermark=False):
     """Runs dynamic-width PP-OCRv5 Thai CNN recognition on a single-line PIL grayscale crop."""
     sess, in_name, charset, np = _get_ppocr_thai_engine()
     if sess is None or pil_gray_crop is None:
         return '', 0.0
     try:
-        arr = np.asarray(pil_gray_crop.point(_LUT_NATURAL_LIST), dtype=np.uint8)
-        mask = (arr < 185)
+        lut_use = _LUT_NATURAL_WM if is_watermark else _LUT_NATURAL_LIST
+        arr = np.asarray(pil_gray_crop.point(lut_use), dtype=np.uint8)
+        mask = (arr < (145 if is_watermark else 185))
         ys = np.where(mask.any(axis=1))[0]
         xs = np.where(mask.any(axis=0))[0]
         if len(ys) < 4 or len(xs) < 4:
@@ -1992,7 +2014,7 @@ def _ocr_pil_image_with_boxes(img_clean):
         return raw_lines, []
 
 
-def _reocr_bbox_dual(img_raw, bbox):
+def _reocr_bbox_dual(img_raw, bbox, is_watermark=False):
     """
     Runs BOTH Voter 2 (tha_best --psm 7 at optimal 215 DPI + 24px white padding)
     AND Voter 3 (7.5MB PP-OCRv5 Thai ONNX CNN at dynamic native aspect ratio) on an exact text bbox.
@@ -2015,7 +2037,7 @@ def _reocr_bbox_dual(img_raw, bbox):
         lang_b = 'tha_best' if os.path.exists(os.path.join(BASE_DIR, 'tessdata', 'tha_best.traineddata')) else 'tha'
         nw = max(20, int(crop_raw.width * 0.72))
         nh = max(20, int(crop_raw.height * 0.72))
-        c2 = crop_raw.resize((nw, nh), Image.Resampling.LANCZOS).point(_LUT_LINE_CLEAN)
+        c2 = crop_raw.resize((nw, nh), Image.Resampling.LANCZOS).point(_LUT_LINE_WM if is_watermark else _LUT_LINE_CLEAN)
         padded = Image.new("L", (c2.width + 48, c2.height + 48), 255)
         padded.paste(c2, (24, 24))
         v2_txt = pytesseract.image_to_string(
@@ -2027,7 +2049,7 @@ def _reocr_bbox_dual(img_raw, bbox):
         pass
 
     # Voter 3: PP-OCRv5 Thai ONNX CNN (dynamic native aspect ratio, natural grayscale)
-    v3_txt, v3_conf = _ppocr_rec_thai_crop(crop_raw)
+    v3_txt, v3_conf = _ppocr_rec_thai_crop(crop_raw, is_watermark=is_watermark)
     return v2_txt, v3_txt, v3_conf
 
 
@@ -2240,7 +2262,7 @@ def _find_matching_col_bbox(lines_meta, target_text, min_y=0, max_y=99999, max_x
     return best_bbox if best_score >= 0.55 else None
 
 
-def _refine_civil_record_with_ensemble(img_raw, lines_meta, rec):
+def _refine_civil_record_with_ensemble(img_raw, lines_meta, rec, profile='STANDARD'):
     """
     Uses exact content-matched column bounding boxes from Pass 1 (`lines_meta`) to run 3-Engine Neural Consensus
     (tha + tha_best psm7 + PP-OCRv5 Thai ONNX) on Name, Mother, Father, and any special/deceased Remark line.
@@ -2248,6 +2270,7 @@ def _refine_civil_record_with_ensemble(img_raw, lines_meta, rec):
     """
     if img_raw is None or not lines_meta or not rec:
         return rec
+    is_wm = (profile == 'WATERMARK')
 
     used_boxes = set()
     # Locate Name bbox by matching actual fname + lname (top half of page)
@@ -2285,7 +2308,7 @@ def _refine_civil_record_with_ensemble(img_raw, lines_meta, rec):
 
     # 1. Refine Full Name (fname + lname) via 3-Engine Neural Consensus
     if name_bbox and rec.get('fname'):
-        v2_n, v3_n, v3_nc = _reocr_bbox_dual(img_raw, name_bbox)
+        v2_n, v3_n, v3_nc = _reocr_bbox_dual(img_raw, name_bbox, is_watermark=is_wm)
         p2 = _clean_reocr_name_str(v2_n).split()
         p3 = _clean_reocr_name_str(v3_n).split()
         f2 = p2[0] if len(p2) >= 1 else ''
@@ -2312,21 +2335,21 @@ def _refine_civil_record_with_ensemble(img_raw, lines_meta, rec):
 
     # 2. Refine Mother Name via 3-Engine Neural Consensus
     if mother_bbox and rec.get('mother_name') and rec.get('mother_name') != '-':
-        v2_m, v3_m, v3_mc = _reocr_bbox_dual(img_raw, mother_bbox)
+        v2_m, v3_m, v3_mc = _reocr_bbox_dual(img_raw, mother_bbox, is_watermark=is_wm)
         new_m = _merge_thai_token_voters(rec['mother_name'], _clean_reocr_parent_str(v2_m), _clean_reocr_parent_str(v3_m), v3_mc, is_first_name=True)
         if new_m:
             rec['mother_name'] = new_m
 
     # 3. Refine Father Name via 3-Engine Neural Consensus
     if father_bbox and rec.get('father_name') and rec.get('father_name') != '-':
-        v2_f, v3_f, v3_fc = _reocr_bbox_dual(img_raw, father_bbox)
+        v2_f, v3_f, v3_fc = _reocr_bbox_dual(img_raw, father_bbox, is_watermark=is_wm)
         new_f = _merge_thai_token_voters(rec['father_name'], _clean_reocr_parent_str(v2_f), _clean_reocr_parent_str(v3_f), v3_fc, is_first_name=True)
         if new_f:
             rec['father_name'] = new_f
 
     # 4. Refine Special / Deceased Remark line (e.g. exact death date!)
     if remark_bbox:
-        v2_r, v3_r, v3_rc = _reocr_bbox_dual(img_raw, remark_bbox)
+        v2_r, v3_r, v3_rc = _reocr_bbox_dual(img_raw, remark_bbox, is_watermark=is_wm)
         best_r = _normalize_person_remark(v3_r) if v3_rc >= 0.80 else ''
         if not best_r or ('เมื่อ' not in best_r and 'เมื่อ' in _normalize_person_remark(v2_r)):
             best_r = _normalize_person_remark(v2_r) or best_r
@@ -2662,7 +2685,7 @@ def extract_page_data(page, page_num):
     raw_lines, lines_meta = _ocr_pil_image_with_boxes(payload)
     rec = parse_civil_lines(raw_lines, page_num=page_num)
     if rec and lines_meta:
-        rec = _refine_civil_record_with_ensemble(img_raw, lines_meta, rec)
+        rec = _refine_civil_record_with_ensemble(img_raw, lines_meta, rec, profile=profile)
 
     if _needs_recovery(rec):
         rec = _recover_civil_page(page, page_num, rec, primary_profile=profile)
@@ -2929,11 +2952,11 @@ def extract_pdf_data(pdf_path, progress_callback=None, doc_type='uncertified', a
     batch_size = max(2, workers * 2)
 
     def _worker(task_item):
-        p_idx, p_num, pil_img, pil_raw = task_item
+        p_idx, p_num, pil_img, pil_raw, prof = task_item
         raw_lines, lines_meta = _ocr_pil_image_with_boxes(pil_img)
         parsed = parse_civil_lines(raw_lines, page_num=p_num)
         if parsed and lines_meta:
-            parsed = _refine_civil_record_with_ensemble(pil_raw, lines_meta, parsed)
+            parsed = _refine_civil_record_with_ensemble(pil_raw, lines_meta, parsed, profile=prof)
         return p_idx, parsed
 
     pool = ThreadPoolExecutor(max_workers=workers) if workers > 1 else None
@@ -2960,7 +2983,7 @@ def extract_pdf_data(pdf_path, progress_callback=None, doc_type='uncertified', a
                         progress_callback(done_count, page_count)
                 else:
                     batch_is_image.add(idx)
-                    ocr_batch.append((idx, idx + 1, payload, img_raw))
+                    ocr_batch.append((idx, idx + 1, payload, img_raw, profile))
 
             if ocr_batch:
                 if pool is None:

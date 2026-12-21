@@ -61,6 +61,12 @@ def login_required(f):
     @wraps(f)
     def decorated_function(*args, **kwargs):
         if 'user_id' not in session:
+            if request.path.startswith('/api/'):
+                return jsonify({
+                    'success': False,
+                    'auth_required': True,
+                    'error': 'เซสชันการเข้าสู่ระบบหมดอายุ กรุณารีเฟรชหน้าเว็บและเข้าสู่ระบบใหม่อีกครั้ง'
+                }), 401
             flash('กรุณาเข้าสู่ระบบก่อนใช้งาน', 'warning')
             return redirect(url_for('login', next=request.url))
             
@@ -68,6 +74,12 @@ def login_required(f):
         user = database.get_user_by_id(session['user_id'])
         if not user or user['status'] == 'suspended':
             session.clear()
+            if request.path.startswith('/api/'):
+                return jsonify({
+                    'success': False,
+                    'auth_required': True,
+                    'error': 'บัญชีของคุณถูกระงับการใช้งาน กรุณาติดต่อผู้ดูแลระบบ'
+                }), 401
             flash('บัญชีของคุณถูกระงับการใช้งาน กรุณาติดต่อผู้ดูแลระบบ', 'danger')
             return redirect(url_for('login'))
             
@@ -171,7 +183,8 @@ def login():
                                            error=dev_msg)
                 session['device_mac'] = client_mac
 
-        # Set session
+        # Set persistent 7-day session
+        session.permanent = True
         session['user_id'] = user['id']
         session['username'] = user['username']
         session['full_name'] = user['full_name']
