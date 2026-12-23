@@ -834,6 +834,7 @@ def upload_pdf():
     def _run_conversion():
         try:
             discrepancy_report = None
+            audit_report = None
             merged_pdf_url = None
 
             if doc_type == 'land':
@@ -896,6 +897,16 @@ def upload_pdf():
                     })
 
                 excel_exporter.export_records_to_excel(records, excel_path)
+                if job_id:
+                    _set_job_progress(job_id, {
+                        'progress': 96,
+                        'message': 'กำลังเปิดไฟล์ Excel ตรวจสอบซ้ำทั้ง 2 ชีต, Checksum, ข้อมูลซ้ำ และจำนวนรายการ...',
+                        'done': False
+                    })
+                try:
+                    audit_report = excel_exporter.audit_exported_civil_excel(excel_path, original_filename=orig_name)
+                except Exception:
+                    audit_report = None
 
             if doc_type == 'land':
                 type_prefix_thai = "ข้อมูลที่ดิน"
@@ -925,6 +936,7 @@ def upload_pdf():
                 'row_count': row_count,
                 'records': records,
                 'discrepancy_report': discrepancy_report,
+                'audit_report': audit_report,
                 'merged_pdf_url': merged_pdf_url,
                 'log_id': log_id,
                 'download_url': download_excel_url

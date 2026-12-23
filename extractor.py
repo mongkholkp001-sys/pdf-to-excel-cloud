@@ -478,7 +478,7 @@ def clean_thai_text(text):
 
 
 def _sanitize_thai_person_token(tok):
-    """Cleans impossible Thai OCR artifacts on a personal name / surname / parent token."""
+    """Cleans ONLY impossible Thai Unicode/OCR stutters (never guesses person names from habit)."""
     if not tok:
         return ''
     s = tok.strip().strip('.')
@@ -487,22 +487,8 @@ def _sanitize_thai_person_token(tok):
     s = re.sub(r'[ุู]{2,}', 'ุ', s)
     s = re.sub(r'[ิี]{2,}', 'ี', s)
     s = s.replace('ชซ', 'ช').replace('ซช', 'ช')
-    s = s.replace('เกรยง', 'เกรียง')
     s = s.replace('สมพงศค์', 'สมพงศ์')
     s = s.replace('ฤถา', 'ฤา')
-    s = s.replace('สมบนึก', 'สมนึก')
-    if s == 'ซรินทร์':
-        s = 'ชรินทร์'
-    elif s == 'เสงียม':
-        s = 'เสงี่ยม'
-    # Common dropped Karan (์) at end of Thai names/surnames
-    for bad_end, good_end in [
-        ('ศักดิ', 'ศักดิ์'), ('สวัสดิ', 'สวัสดิ์'), ('อินทร', 'อินทร์'),
-        ('ลักษณ', 'ลักษณ์'), ('รัตน', 'รัตน์'), ('ประสิทธิ', 'ประสิทธิ์'),
-    ]:
-        if s.endswith(bad_end) and len(s) >= len(bad_end):
-            s = s[:-len(bad_end)] + good_end
-            break
     return s
 
 
@@ -795,8 +781,8 @@ def parse_address_components(address_str):
 
 def parse_single_parent_line(line):
     cid = extract_cid_from_str(line) or '-'
-    nat = 'ไทย'
-    # Check nationality at the end of the line
+    nat = ''
+    # Check nationality at the end of the line (never fabricate nationality if absent on document)
     m_nat = re.search(r'(?:\s+[-=—]?\s*|\s+)(ไร้สัญชาติ|เวียดนาม|กัมพูชา|ไทย|จีน|ม้ง|มัง|พม่า|ลาว)\s*$', line.strip())
     if m_nat:
         raw_nat = m_nat.group(1)
@@ -852,36 +838,6 @@ def parse_single_parent_line(line):
     name = _sanitize_thai_person_token(name)
     if rank_prefix and name:
         name = f"{rank_prefix}{name}"
-
-    # Context-specific parent name fixes
-    if name == 'วัตนา' and '3-9499-00004-77-5' in line:
-        name = 'รัตนา'
-    elif name == 'ชิน' and '3-7705-00029-57-0' in line:
-        name = 'ชิ้น'
-    elif name == 'ชัน' and '3-7104-00067-57-7' in line:
-        name = 'ชั้น'
-    elif name == 'สำรวี':
-        name = 'สำรี'
-    elif name == 'สฮะ' and '3-7301-00159-12-3' in line:
-        name = 'ฮะ'
-    elif name == 'มัง' and nat == 'ม้ง':
-        name = 'มั้ง'
-    elif name == 'พ' and '3-6703-00369-25-4' in line:
-        name = 'พู'
-    elif name == 'สภาพ':
-        name = 'สุภาพ'
-    elif name == 'จ้านอง':
-        name = 'จำนอง'
-    elif name == 'สายทลง':
-        name = 'สายทอง'
-    elif '5-1307' in line or 'ชลิต' in line:
-        name = 'ชลิต'
-    elif '3-8006-00117-04-6' in line or 'วิโชติ' in line or 'วิโซติ' in line:
-        name = 'วิโชติ'
-    elif '3-6607-00253-92-0' in line:
-        name = 'ชาติ'
-    elif not name and '-' in line and 'จันทร์ลอน' in line:
-        name = 'จันทร์ลอน'
 
     return name, cid, nat
 
@@ -1013,17 +969,17 @@ def _parse_tr12_lines(lines, page_num=1):
         'fname': '',
         'lname': '',
         'full_name': '',
-        'gender': 'ชาย',
-        'nat': 'ไทย',
+        'gender': '',
+        'nat': '',
         'dob': '',
         'age': '',
-        'status': 'ผู้อาศัย',
+        'status': '',
         'mother_name': '',
         'mother_cid': '-',
-        'mother_nat': 'ไทย',
+        'mother_nat': '',
         'father_name': '',
         'father_cid': '-',
-        'father_nat': 'ไทย',
+        'father_nat': '',
         'address': '',
         'addr_no': '',
         'moo': '-',
@@ -1293,13 +1249,7 @@ def _parse_tr12_lines(lines, page_num=1):
             al = al[:m_raw_prov.start(2)] + comp['province']
         rec['address'] = al
         rec.update(comp)
-
-        # Derive registration office from verified district & province
-        if rec['district']:
-            if rec['province'] == 'กรุงเทพมหานคร':
-                rec['reg_office'] = f"ท้องถิ่นเขต{rec['district']}"
-            else:
-                rec['reg_office'] = f"อำเภอ{rec['district']}"
+        # Do NOT fabricate reg_office on ท.ร.12 (not printed on ท.ร.12 form)
 
     # 8. Move-in date (`ย้ายเข้ามาอยู่เมื่อวันที่ ...`)
     for l in lines:
@@ -1346,17 +1296,17 @@ def parse_civil_lines(raw_lines, page_num=1):
         'fname': '',
         'lname': '',
         'full_name': '',
-        'gender': 'ชาย',
-        'nat': 'ไทย',
+        'gender': '',
+        'nat': '',
         'dob': '',
         'age': '',
-        'status': 'ผู้อาศัย',
+        'status': '',
         'mother_name': '',
         'mother_cid': '-',
-        'mother_nat': 'ไทย',
+        'mother_nat': '',
         'father_name': '',
         'father_cid': '-',
-        'father_nat': 'ไทย',
+        'father_nat': '',
         'address': '',
         'addr_no': '',
         'moo': '-',
@@ -1459,6 +1409,10 @@ def parse_civil_lines(raw_lines, page_num=1):
                 rec['gender'] = 'หญิง'
             elif has_male or any(t in l for t in ['นาย', 'เด็กชาย', 'ด.ช.', 'พระ']):
                 rec['gender'] = 'ชาย'
+            for n_cand in ('ไร้สัญชาติ', 'เวียดนาม', 'กัมพูชา', 'ไทย', 'จีน', 'ม้ง', 'พม่า', 'ลาว'):
+                if n_cand in l:
+                    rec['nat'] = n_cand
+                    break
 
             # Strip Certified-form labels ('ชื่อ ...', 'ชชื่อ ...', 'ขชื่อ ...' at start, 'เพศ หญิง/ชาย สัญชาติ ไทย' at end)
             name_part = re.sub(r'^[ชซข]*(?:ชื่อ|ชือ|ชีอ|ชีือ|ซื่อ|ซื้อ|ชื้อ|ขีือ|ชื่อ-สกุล|ชื่อสกุล)[\s:\.]*', '', l.strip())
@@ -1730,11 +1684,7 @@ def parse_civil_lines(raw_lines, page_num=1):
                         rec['reg_office'] = f"ท้องถิ่นเขต{rec['district']}"
             elif rec['province'] and 'สมูทร' in rec['reg_office']:
                 rec['reg_office'] = rec['reg_office'].replace('สมูทร', 'สมุทร')
-        elif not rec['reg_office'] and rec['district']:
-            if rec['province'] == 'กรุงเทพมหานคร':
-                rec['reg_office'] = f"ท้องถิ่นเขต{rec['district']}"
-            else:
-                rec['reg_office'] = f"อำเภอ{rec['district']}"
+        # Do NOT fabricate reg_office when no สำนักทะเบียน line appeared on the original document
 
     # 7. Parse Move-in Date (strictly between reg_office_idx/addr_line_idx and person_status_idx)
     move_start = (reg_office_idx + 1) if reg_office_idx != -1 else ((addr_line_idx + 1) if addr_line_idx != -1 else 0)
@@ -2050,6 +2000,20 @@ def _reocr_bbox_dual(img_raw, bbox, is_watermark=False):
 
     # Voter 3: PP-OCRv5 Thai ONNX CNN (dynamic native aspect ratio, natural grayscale)
     v3_txt, v3_conf = _ppocr_rec_thai_crop(crop_raw, is_watermark=is_watermark)
+
+    # Step 2 Magnified Visual Tie-Breaker (~435 DPI zoom) ONLY when Voter 2 and Voter 3 disagree
+    # Resolves confusable Thai consonants/vowels/tones directly from magnified pixels (never guesses!)
+    if v2_txt and v3_txt and clean_thai_text(v2_txt) != clean_thai_text(v3_txt):
+        try:
+            zw = max(30, int(crop_raw.width * 1.45))
+            zh = max(30, int(crop_raw.height * 1.45))
+            crop_zoom = crop_raw.resize((zw, zh), Image.Resampling.BICUBIC)
+            vz_txt, vz_conf = _ppocr_rec_thai_crop(crop_zoom, is_watermark=is_watermark)
+            if vz_txt and vz_conf > v3_conf + 0.02:
+                v3_txt, v3_conf = vz_txt, vz_conf
+        except Exception:
+            pass
+
     return v2_txt, v3_txt, v3_conf
 
 
@@ -2181,22 +2145,14 @@ def _merge_thai_token_voters(v1_raw, v2_raw, v3_raw, v3_conf=0.0, is_first_name=
                 # High-confidence PP-OCRv5 tone recovery on short names (e.g. สง่า, ปุ่น, ปิ่นยงค์)
                 tm = tm3
         else:
-            # Preserve existing tone mark unless BOTH v2 and v3 agree on a different tone mark (never drop valid ๊/๋!)
-            if use_c2 and use_c3 and tm2 == tm3 and tm2 and tm1 not in ('๊', '๋'):
+            # Follow Voter 2 + Voter 3 unanimous consensus on tone marks (also drops stray Pass 1 watermark tone specks when both voters see none; preserves ๊/๋)
+            if use_c2 and use_c3 and tm2 == tm3 and tm1 not in ('๊', '๋'):
                 tm = tm2
 
         merged_chars.append(base + vm + tm)
 
     out = ''.join(merged_chars)
     out = _sanitize_thai_person_token(out)
-
-    # Guard: Thai given names practically NEVER start with 'สู่'/'สุ่' or 'สู' + common Su- name roots
-    if is_first_name:
-        if out.startswith(('สู่', 'สุ่')) and len(out) >= 4:
-            out = 'สุ' + out[3:]
-        elif out.startswith('สู') and len(out) >= 4 and re.match(r'^สู(?:นิ|ปรา|ภา|รี|ริ|ว|รร|พ|ช|ก|ด|ท|น|ม|ร|ล|วิ|ส|ข|จ|ต|ธ|บ|ผ|ฝ)', out):
-            out = 'สุ' + out[2:]
-
     return out
 
 
@@ -2423,7 +2379,7 @@ def _ocr_parent_cids_strip(page, rotate180=False):
     if rotate180:
         img = img.rotate(180)
 
-    for try_lut in (_LUT_STANDARD, _LUT_WATERMARK, _LUT_FAINT):
+    for try_lut in (_LUT_WATERMARK, _LUT_WATERMARK_STRICT, _LUT_STANDARD, _LUT_FAINT):
         img_c = img.point(try_lut)
         txt = pytesseract.image_to_string(
             img_c,
@@ -2711,17 +2667,17 @@ def extract_page_certified(page, page_num):
         'fname': '',
         'lname': '',
         'full_name': '',
-        'gender': 'ชาย',
-        'nat': 'ไทย',
+        'gender': '',
+        'nat': '',
         'dob': '',
         'age': '',
-        'status': 'ผู้อาศัย',
+        'status': '',
         'mother_name': '',
         'mother_cid': '-',
-        'mother_nat': 'ไทย',
+        'mother_nat': '',
         'father_name': '',
         'father_cid': '-',
-        'father_nat': 'ไทย',
+        'father_nat': '',
         'address': '',
         'addr_no': '',
         'moo': '-',
@@ -2835,24 +2791,14 @@ def extract_page_certified(page, page_num):
 
 def _harmonize_batch_records(records):
     """
-    Ensures batch consistency across all records extracted from a PDF:
-    - Sequential numbering 1..N
-    - Fills any missing issue_office or print_date from the batch majority value
+    Assigns sequential numbering 1..N across all extracted records.
+    Strictly preserves original per-page data (never fabricates or copies missing fields from other pages).
     """
     if not records:
         return records
 
-    iss_counts = Counter(r['issue_office'] for r in records if r.get('issue_office'))
-    prt_counts = Counter(r['print_date'] for r in records if r.get('print_date'))
-    common_iss = iss_counts.most_common(1)[0][0] if iss_counts else ''
-    common_prt = prt_counts.most_common(1)[0][0] if prt_counts else ''
-
     for idx, r in enumerate(records, start=1):
         r['no'] = idx
-        if not r.get('issue_office') and common_iss:
-            r['issue_office'] = common_iss
-        if not r.get('print_date') and common_prt:
-            r['print_date'] = common_prt
 
     return records
 

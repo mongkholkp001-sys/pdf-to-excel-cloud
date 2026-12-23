@@ -239,6 +239,9 @@
                 </div>
             </div>
 
+            <!-- Post-Export 7-Step Self-Audit Summary (Civil Mode) -->
+            <div class="alert d-none mb-3 small" id="civilAuditBox" role="alert"></div>
+
             <!-- Search box in preview -->
             <div class="mb-3">
                 <div class="input-group">
@@ -681,6 +684,8 @@
         }
 
         if (data.doc_type === 'land') {
+            const auditBox = document.getElementById('civilAuditBox');
+            if (auditBox) auditBox.classList.add('d-none');
             renderDiscrepancyReport(data.discrepancy_report);
             summaryText.textContent = `สกัดข้อมูลที่ดินสำเร็จ ${data.row_count} แปลง (จากทั้งหมด ${data.page_count} หน้า) [ตารางมาตรฐาน 25 คอลัมน์]`;
 
@@ -749,6 +754,40 @@
             });
         } else {
             discrepancyCard.classList.add('d-none');
+            const auditBox = document.getElementById('civilAuditBox');
+            if (auditBox && data.audit_report) {
+                const ar = data.audit_report;
+                const warns = [];
+                if (!ar.sheets_consistent) warns.push(`ข้อมูล 2 ชีตไม่ตรงกัน ${ar.sheet_mismatches} แถว`);
+                if (ar.invalid_cids && ar.invalid_cids.length) warns.push(`เลขบัตรประชาชนไม่ผ่าน Checksum ${ar.invalid_cids.length} ราย (ลำดับ ${ar.invalid_cids.slice(0,5).map(x=>x.no).join(', ')})`);
+                if (ar.invalid_hids && ar.invalid_hids.length) warns.push(`รหัสบ้านไม่ผ่าน Checksum ${ar.invalid_hids.length} ราย`);
+                if (ar.invalid_parent_cids && ar.invalid_parent_cids.length) warns.push(`เลขบัตรบิดา-มารดาไม่ผ่าน Checksum ${ar.invalid_parent_cids.length} จุด`);
+                if (ar.duplicate_cids && ar.duplicate_cids.length) warns.push(`พบเลขบัตรซ้ำ ${ar.duplicate_cids.length} ราย (ลำดับ ${ar.duplicate_cids.slice(0,5).map(x=>x.no).join(', ')})`);
+                if (ar.missing_fields && ar.missing_fields.length) warns.push(`ข้อมูลสำคัญว่าง ${ar.missing_fields.length} ราย (ลำดับ ${ar.missing_fields.slice(0,5).map(x=>x.no).join(', ')})`);
+                let rngHtml = '';
+                if (ar.filename_range) {
+                    const fr = ar.filename_range;
+                    rngHtml = fr.diff === 0
+                        ? `<span class="badge bg-success-subtle text-success me-2">ลำดับตรงชื่อไฟล์ (${fr.start}-${fr.end} = ${fr.actual_count} ราย)</span>`
+                        : `<span class="badge bg-warning-subtle text-dark me-2">ชื่อไฟล์ระบุช่วง ${fr.start}-${fr.end} (${fr.expected_count} ราย) แต่สกัดได้ ${fr.actual_count} ราย</span>`;
+                }
+                const decHtml = ar.deceased_count > 0
+                    ? `<span class="badge bg-danger me-2">พบจำหน่ายชื่อ/เสียชีวิต ${ar.deceased_count} ราย</span>`
+                    : '';
+                auditBox.className = `alert ${warns.length === 0 ? 'alert-success' : 'alert-warning'} mb-3 small`;
+                auditBox.innerHTML = `
+                    <div class="fw-bold mb-1">
+                        <i class="bi ${warns.length === 0 ? 'bi-shield-check' : 'bi-exclamation-triangle-fill'} me-1"></i>
+                        ตรวจสอบซ้ำไฟล์ Excel อัตโนมัติ: ชีต 1 (${ar.sheet1_rows} แถว) = ชีต 2 (${ar.sheet2_rows} แถว) ${ar.sheets_consistent ? 'ตรงกัน 100%' : ''} | รูปแบบเลขบัตร: ข้อความ (@) ${ar.text_format_ok ? '✓' : '✗'}
+                    </div>
+                    <div class="d-flex flex-wrap gap-1 align-items-center">
+                        ${rngHtml}${decHtml}
+                        ${warns.length === 0 ? '<span class="text-success">✓ Checksum 13 หลักผ่านครบ ไม่พบเลขซ้ำ และไม่พบข้อมูลสำคัญสูญหาย</span>' : '<span class="text-danger fw-medium">จุดที่ควรตรวจเพิ่ม: ' + warns.join(' | ') + '</span>'}
+                    </div>
+                `;
+            } else if (auditBox) {
+                auditBox.classList.add('d-none');
+            }
             const modeLabel = data.doc_type === 'certified' ? 'แบบรับรอง' : 'แบบไม่รับรอง';
             summaryText.textContent = `ประมวลผลสำเร็จ ${data.page_count} หน้า = สร้างข้อมูล ${data.row_count} แถวใน Excel [${modeLabel}]`;
 
